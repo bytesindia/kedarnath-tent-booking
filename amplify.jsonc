@@ -1,0 +1,21 @@
+{
+  "name": "kedarnath-tent-booking",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "deploy": {
+    "install": "npm ci",
+    "build": "npx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify"
+  },
+  "backend": {
+    "auth": {
+      "appName": "Kedarnath Tent Booking",
+      "emailAndPassword": {
+        "enabled": true,
+        "minPasswordLength": 10
+      }
+    }
+  }
+}
