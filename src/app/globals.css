@@ -1,23 +1,38 @@
 @import "tailwindcss";
 
+/* Glacier White & Sacred Vermilion (selected production theme) */
 :root {
-  --bg: #faf7f2;
+  --bg: #f3f6f9;
   --surface: #ffffff;
-  --surface-muted: #f2ece2;
-  --border: #e4dbcc;
-  --border-strong: #c9beab;
-  --ink: #1e1b18;
-  --ink-muted: #5b5349;
-  --accent: #b93815;
-  --accent-hover: #972c0f;
-  --trust: #165b3f;
-  --trust-bg: #ecf6f1;
+  --surface-muted: #eaf0f6;
+  --input-bg: #ffffff;
+  --band: #0f172a;
+  --band-ink: #f8fafc;
+  --band-muted: rgba(248, 250, 252, 0.74);
+  --band-faint: rgba(248, 250, 252, 0.56);
+  --band-border: rgba(248, 250, 252, 0.14);
+  --border: rgba(15, 23, 42, 0.1);
+  --border-strong: rgba(15, 23, 42, 0.22);
+  --ink: #0f172a;
+  --ink-secondary: #334155;
+  --ink-muted: #475569;
+  --accent: #c2410c;
+  --accent-hover: #9a3412;
+  --trust: #0f766e;
+  --trust-ink: #0f766e;
+  --trust-soft: #f0fdfa;
+  --urgency-bg: #f8fafc;
+  --urgency-border: #cbd5e1;
+  --urgency-ink: #0f172a;
+  --urgency-bar: #c2410c;
 }
 
 @theme inline {
   --color-background: var(--bg);
   --color-foreground: var(--ink);
-  --font-sans: var(--font-jakarta), var(--font-devanagari), system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-inter), var(--font-devanagari), system-ui, -apple-system, sans-serif;
+  --font-serif: var(--font-fraunces), var(--font-devanagari-serif), Georgia, serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 html {
@@ -27,18 +42,74 @@ html {
 body {
   background-color: var(--bg);
   color: var(--ink);
-  font-family: var(--font-jakarta), var(--font-devanagari), system-ui, -apple-system, sans-serif;
+  font-family: var(--font-inter), var(--font-devanagari), system-ui, -apple-system, sans-serif;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
+}
+
+a,
+button,
+input,
+select,
+textarea,
+label {
+  touch-action: manipulation;
+}
+
+.font-display {
+  font-family: var(--font-fraunces), var(--font-devanagari-serif), Georgia, serif;
+  font-optical-sizing: auto;
+  font-variation-settings: "SOFT" 45, "WONK" 0;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 button:focus-visible,
+summary:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
+}
+
+.skip-link {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 100;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  background-color: var(--ink);
+  color: var(--surface);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+  transition: transform 150ms ease;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 dialog:modal {
@@ -46,12 +117,39 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(24, 21, 18, 0.55);
+  background: rgba(15, 18, 16, 0.68);
+  backdrop-filter: blur(4px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
-/* Responsive table wrapper (Modern Web Guidance pattern) */
+input[type="date"] {
+  display: block;
+  line-height: 1.5;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+select.ktb-select {
+  display: block;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  background-image: none;
+  padding-block: 0;
+  line-height: calc(3rem - 2px);
+}
+
+@media (min-width: 640px) {
+  select.ktb-select {
+    line-height: calc(2.75rem - 2px);
+  }
+}
+
+select.ktb-select::picker-icon {
+  display: none;
+}
+
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;

@@ -3,46 +3,51 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import QRCode from "qrcode";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertCircle,
-  CalendarDays,
-  CheckCircle2,
-  ExternalLink,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
   MapPin,
+  Menu,
   MessageCircle,
-  Mountain,
   Phone,
-  ShieldCheck,
-  Tent,
-  Users,
   X,
 } from "lucide-react";
 import { useLanguage } from "./LanguageContext";
 import { LanguageSwitcher } from "./LanguageSwitcher";
-import { formatTemplate } from "@/lib/i18n";
-import type { PublicVendor, SiteSettings } from "@/lib/types";
+import { LanguageGate } from "./LanguageGate";
+import { WhatsAppFab } from "./WhatsAppFab";
+import { PaymentModal, type PaymentBookingSummary } from "./PaymentModal";
+import {
+  EASE_HIMALAYA,
+  HairlineRule,
+  HeroParallaxBackdrop,
+  Reveal,
+} from "./MotionPrimitives";
+import {
+  DEFAULT_INCLUSIONS_EN,
+  DEFAULT_REFUND_EN,
+  formatTemplate,
+  translateInclusion,
+} from "@/lib/i18n";
+import { HOME_FAQS } from "@/lib/faqs";
+import type { PublicTentType, PublicVendor, SiteSettings } from "@/lib/types";
 import {
   addDaysIso,
   formatDisplayDate,
   formatINR,
   normalizeWhatsappNumber,
+  todayIsoIST,
+  validateIndianPhone,
+  validatePilgrimName,
+  validateRegistrationNumber,
 } from "@/lib/utils";
+import { captureLead, getFingerprintId, trackEvent } from "@/lib/tracker";
 
-interface CreatedBooking {
-  booking_code: string;
-  pilgrim_name: string;
-  check_in: string;
-  check_out: string;
-  nights: number;
-  persons: number;
-  total_amount: number;
-  expected_upfront_amount: number;
-  payment_method: "razorpay" | "upi_manual";
-  razorpay_order_id: string | null;
-  razorpay_key_id: string | null;
-  hold_expires_at: string;
-  upi: { upi_id: string; payee_name: string; uri: string } | null;
-}
+type CreatedBooking = PaymentBookingSummary;
 
 declare global {
   interface Window {
@@ -50,33 +55,63 @@ declare global {
   }
 }
 
+function MountainMark({ className = "h-5 w-5" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M2 19L9.5 6.5L13.5 13L16.5 9L22 19H2Z" />
+      <path d="M7.5 10L9.5 11.5L11.5 9.5" />
+    </svg>
+  );
+}
+
 export function HomeClient({
   settings,
   vendors,
+  tentTypes = [],
   paymentModeEffective,
   defaultDate,
 }: {
   settings: SiteSettings;
   vendors: PublicVendor[];
+  tentTypes?: PublicTentType[];
   paymentModeEffective: "razorpay" | "upi_manual";
   defaultDate: string;
 }) {
   const { lang, t } = useLanguage();
 
+  const [scrolled, setScrolled] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [selectedTentTypeId, setSelectedTentTypeId] = useState<string>(
+    tentTypes[0]?.id ?? ""
+  );
   const [checkIn, setCheckIn] = useState(defaultDate);
   const [nights, setNights] = useState(1);
   const [persons, setPersons] = useState(2);
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [sameAsPhoneForWa, setSameAsPhoneForWa] = useState(true);
   const [whatsapp, setWhatsapp] = useState("");
   const [regNumber, setRegNumber] = useState("");
 
   const [availLoading, setAvailLoading] = useState(true);
   const [minRemaining, setMinRemaining] = useState<number | null>(null);
+  const [totalCapacity, setTotalCapacity] = useState<number>(0);
   const [availError, setAvailError] = useState<string | null>(null);
+  const lastCapturedPhoneRef = useRef<string>("");
+  const viewTrackedRef = useRef(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const [created, setCreated] = useState<CreatedBooking | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
@@ -89,8 +124,35 @@ export function HomeClient({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 48);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
+
+  const activeTentType = useMemo(
+    () => tentTypes.find((tt) => tt.id === selectedTentTypeId) ?? tentTypes[0] ?? null,
+    [tentTypes, selectedTentTypeId]
+  );
+  const effectiveRate = activeTentType
+    ? activeTentType.customer_price
+    : settings.rate_per_person_night;
+
   const checkOut = useMemo(() => addDaysIso(checkIn, nights), [checkIn, nights]);
-  const totalAmount = settings.rate_per_person_night * persons * nights;
+  const gstPercent = settings.gst_percent ?? 18;
+  const subtotalAmount = effectiveRate * persons * nights;
+  const gstAmount = Math.round((subtotalAmount * gstPercent) / 100);
+  const totalAmount = subtotalAmount + gstAmount;
   const upfrontAmount = Math.round(
     (totalAmount * settings.payment_percent_upfront) / 100
   );
@@ -100,36 +162,93 @@ export function HomeClient({
     `Namaste! Mujhe ${settings.brand_name} tent booking ke baare mein jaankari chahiye.`
   )}`;
 
-  const fetchAvailability = useCallback(async (ci: string, n: number) => {
-    if (!ci) return;
-    setAvailLoading(true);
-    setAvailError(null);
-    try {
-      const res = await fetch(
-        `/api/availability?checkIn=${encodeURIComponent(ci)}&nights=${n}`,
-        { cache: "no-store" }
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to check dates");
-      setMinRemaining(Number(data.minRemaining));
-    } catch {
-      setAvailError("Unable to load live availability");
-      setMinRemaining(null);
-    } finally {
-      setAvailLoading(false);
-    }
-  }, []);
+  const fetchAvailability = useCallback(
+    async (ci: string, n: number, ttId?: string) => {
+      if (!ci) return;
+      setAvailLoading(true);
+      setAvailError(null);
+      try {
+        const qs = new URLSearchParams({ checkIn: ci, nights: String(n) });
+        if (ttId) qs.set("tentTypeId", ttId);
+        const res = await fetch(`/api/availability?${qs.toString()}`, {
+          cache: "no-store",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Unable to check dates");
+        setMinRemaining(Number(data.minRemaining));
+        setTotalCapacity(Number(data.totalCapacity ?? 0));
+      } catch {
+        setAvailError("Unable to load live availability");
+        setMinRemaining(null);
+      } finally {
+        setAvailLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    fetchAvailability(checkIn, nights);
-  }, [checkIn, nights, fetchAvailability]);
+    fetchAvailability(checkIn, nights, activeTentType?.id);
+  }, [checkIn, nights, activeTentType?.id, fetchAvailability]);
+
+  // Track initial page view once
+  useEffect(() => {
+    if (viewTrackedRef.current) return;
+    viewTrackedRef.current = true;
+    trackEvent("page_view", { language: lang });
+  }, [lang]);
+
+  // Auto-capture abandoned-booking lead as soon as a valid 10-digit Indian phone is typed
+  useEffect(() => {
+    const clean = phone.replace(/\D/g, "");
+    if (!validateIndianPhone(clean).valid) return;
+
+    const timer = window.setTimeout(() => {
+      if (lastCapturedPhoneRef.current !== clean) {
+        lastCapturedPhoneRef.current = clean;
+        trackEvent("phone_captured", {
+          language: lang,
+          meta: { persons, nights, check_in: checkIn },
+        });
+      }
+      captureLead({
+        phone: clean,
+        whatsapp: whatsapp.trim(),
+        name: fullName.trim(),
+        preferred_language: lang,
+        check_in: checkIn,
+        nights,
+        persons,
+        estimated_amount: settings.rate_per_person_night * persons * nights +
+                                Math.round(
+                                  (settings.rate_per_person_night *
+                                    persons *
+                                    nights *
+                                    gstPercent) /
+                                    100
+                                ),
+        last_step: "entered_phone",
+      });
+    }, 450);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    phone,
+    whatsapp,
+    fullName,
+    lang,
+    checkIn,
+    nights,
+    persons,
+    settings.rate_per_person_night,
+  ]);
 
   useEffect(() => {
     if (created?.upi?.uri) {
       QRCode.toDataURL(created.upi.uri, {
         width: 240,
         margin: 1,
-        color: { dark: "#1e1b18", light: "#ffffff" },
+        color: { dark: "#0f172a", light: "#ffffff" },
       })
         .then(setQrDataUrl)
         .catch(() => setQrDataUrl(null));
@@ -147,18 +266,53 @@ export function HomeClient({
   async function handleBookingSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
+    const errors: Record<string, string> = {};
 
-    if (fullName.trim().length < 2) {
-      setFormError("Please enter your full name.");
-      nameInputRef.current?.focus();
+    const today = todayIsoIST();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(checkIn) || checkIn < today) {
+      errors.check_in = "Please choose today or a future check-in date.";
+    } else if (checkIn > addDaysIso(today, 365)) {
+      errors.check_in = "Please choose a check-in date within the next 12 months.";
+    }
+
+    if (!Number.isInteger(nights) || nights < 1 || nights > 14) {
+      errors.nights = "Select between 1 and 14 nights.";
+    }
+    if (!Number.isInteger(persons) || persons < 1 || persons > 20) {
+      errors.persons = "Select between 1 and 20 persons.";
+    }
+
+    const nameCheck = validatePilgrimName(fullName);
+    if (!nameCheck.valid) {
+      errors.pilgrim_name = nameCheck.error || t.errFullName;
+    }
+
+    const phoneCheck = validateIndianPhone(phone);
+    if (!phoneCheck.valid) {
+      errors.pilgrim_phone = phoneCheck.error || t.errPhone;
+    }
+
+    if (!sameAsPhoneForWa && whatsapp.trim() !== "") {
+      const waCheck = validateIndianPhone(whatsapp);
+      if (!waCheck.valid) {
+        errors.pilgrim_whatsapp = waCheck.error || "Enter a valid active WhatsApp number.";
+      }
+    }
+
+    const regCheck = validateRegistrationNumber(regNumber);
+    if (!regCheck.valid) {
+      errors.registration_number = regCheck.error || "Enter a valid registration number.";
+    }
+
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      const firstKey = Object.keys(errors)[0];
+      setFormError(errors[firstKey]);
+      if (firstKey === "pilgrim_name") nameInputRef.current?.focus();
+      if (firstKey === "pilgrim_phone") phoneInputRef.current?.focus();
       return;
     }
-    const cleanPhone = phone.replace(/\D/g, "");
-    if (cleanPhone.length < 10) {
-      setFormError("Please enter a valid 10-digit mobile number.");
-      phoneInputRef.current?.focus();
-      return;
-    }
+
     if (minRemaining !== null && minRemaining < persons) {
       setFormError(t.notAvailableErr);
       return;
@@ -166,25 +320,35 @@ export function HomeClient({
 
     setSubmitting(true);
     try {
+      const fpId = await getFingerprintId().catch(() => null);
       const res = await fetch("/api/bookings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           pilgrim_name: fullName.trim(),
-          pilgrim_phone: phone.trim(),
-          pilgrim_whatsapp: whatsapp.trim(),
+          pilgrim_phone: phoneCheck.normalized,
+          pilgrim_whatsapp: sameAsPhoneForWa
+            ? phoneCheck.normalized
+            : whatsapp.trim()
+            ? validateIndianPhone(whatsapp).normalized
+            : "",
           registration_number: regNumber.trim(),
           preferred_language: lang,
           check_in: checkIn,
           nights,
           persons,
+          tent_type_id: activeTentType?.id ?? null,
+          fingerprint_id: fpId,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setFormError(data.error || "Unable to create booking.");
+        if (data.field) {
+          setFieldErrors({ [String(data.field)]: String(data.error) });
+        }
+        setFormError(data.error || t.errBookingCreate);
         if (res.status === 409) {
-          fetchAvailability(checkIn, nights);
+          fetchAvailability(checkIn, nights, activeTentType?.id);
         }
         return;
       }
@@ -192,9 +356,23 @@ export function HomeClient({
       setPayError(null);
       setUtr("");
       setCreated(data as CreatedBooking);
-      fetchAvailability(checkIn, nights);
+      trackEvent("booking_submitted", {
+        language: lang,
+        meta: {
+          booking_code: String(data.booking_code),
+          persons,
+          nights,
+          amount: Number(data.expected_upfront_amount),
+        },
+      });
+      trackEvent("payment_opened", {
+        language: lang,
+        meta: { method: String(data.payment_method) },
+      });
+      fetchAvailability(checkIn, nights, activeTentType?.id);
     } catch {
-      setFormError("Network error. Please try again or call us directly.");
+      trackEvent("booking_failed", { language: lang, meta: { reason: "network" } });
+      setFormError(t.errNetwork);
     } finally {
       setSubmitting(false);
     }
@@ -204,7 +382,7 @@ export function HomeClient({
     e.preventDefault();
     if (!created) return;
     if (utr.trim().length < 6) {
-      setPayError("Please enter a valid UPI Transaction ID / UTR.");
+      setPayError(t.errUtr);
       return;
     }
     setPayBusy(true);
@@ -225,6 +403,20 @@ export function HomeClient({
         return;
       }
       setPayDoneCode(created.booking_code);
+      trackEvent("utr_submitted", {
+        language: lang,
+        meta: { booking_code: created.booking_code },
+      });
+      captureLead({
+        phone: phone.trim(),
+        name: fullName.trim(),
+        preferred_language: lang,
+        check_in: checkIn,
+        nights,
+        persons,
+        estimated_amount: created.expected_upfront_amount,
+        last_step: "submitted_utr",
+      });
     } catch {
       setPayError("Network error. Please share screenshot on WhatsApp.");
     } finally {
@@ -258,7 +450,7 @@ export function HomeClient({
           name: created.pilgrim_name,
           contact: phone.trim(),
         },
-        theme: { color: "#b93815" },
+        theme: { color: "#c2410c" },
         handler: async (resp: {
           razorpay_order_id: string;
           razorpay_payment_id: string;
@@ -277,6 +469,20 @@ export function HomeClient({
             setPayError(verifyData.error || "Payment verification failed.");
           } else {
             setPayDoneCode(created.booking_code);
+            trackEvent("razorpay_paid", {
+              language: lang,
+              meta: { booking_code: created.booking_code },
+            });
+            captureLead({
+              phone: phone.trim(),
+              name: fullName.trim(),
+              preferred_language: lang,
+              check_in: checkIn,
+              nights,
+              persons,
+              estimated_amount: created.expected_upfront_amount,
+              last_step: "paid_razorpay",
+            });
           }
           setPayBusy(false);
         },
@@ -291,811 +497,1328 @@ export function HomeClient({
     }
   }
 
+  const headlineClean = t.heroTitle.replace(/[.।]+$/, "");
+  const displayInclusions =
+    settings.inclusions_summary.trim() === DEFAULT_INCLUSIONS_EN
+      ? t.inclusionsBody
+      : settings.inclusions_summary;
+  const displayRefundPolicy =
+    settings.refund_policy_summary.trim() === DEFAULT_REFUND_EN
+      ? t.refundPolicyBody
+      : settings.refund_policy_summary;
+
   return (
-    <div className="min-h-screen pb-24 md:pb-0">
-      {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-[#e4dbcc] bg-[#faf7f2]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <Link href="/" className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#b93815] text-white">
-              <Mountain className="h-5 w-5" aria-hidden="true" />
-            </span>
-            <span className="leading-tight">
-              <span className="block text-sm font-bold tracking-tight text-[#1e1b18] sm:text-base">
-                {settings.brand_name}
-              </span>
-              <span className="hidden text-xs text-[#5b5349] sm:block">
-                {t.brandSub}
-              </span>
+    <div className="min-h-screen bg-[var(--bg)]">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+      <LanguageGate brandName={settings.brand_name} />
+      {/* Transparent-to-Paper Sticky Header (single-line mobile app bar) */}
+      <header
+        className={`fixed inset-x-0 top-0 z-40 pt-[env(safe-area-inset-top)] transition-colors duration-300 ${
+          scrolled || mobileMenuOpen
+            ? "border-b border-[var(--border)] bg-[var(--bg)]/95 text-[var(--ink)] backdrop-blur-md"
+            : "border-b border-white/10 bg-transparent text-white"
+        }`}
+      >
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-4 sm:h-16 sm:gap-4 sm:px-8">
+          <Link href="/" className="flex min-w-0 items-center gap-2">
+            <MountainMark
+              className={`h-4 w-4 shrink-0 transition-colors duration-300 sm:h-5 sm:w-5 ${
+                scrolled || mobileMenuOpen ? "text-[var(--accent)]" : "text-white"
+              }`}
+            />
+            <span className="font-display whitespace-nowrap text-[15px] font-medium tracking-[-0.01em] sm:text-xl">
+              <span className="sm:hidden">Kedarnath Tent</span>
+              <span className="hidden sm:inline">{settings.brand_name}</span>
             </span>
           </Link>
 
           <nav
             aria-label="Primary"
-            className="hidden items-center gap-5 text-sm font-medium text-[#4a433b] lg:flex"
+            className={`hidden items-center gap-7 text-sm font-medium lg:flex ${
+              scrolled ? "text-[var(--ink-secondary)]" : "text-white/85"
+            }`}
           >
-            <a href="#book" className="hover:text-[#b93815]">
+            <a
+              href="#book"
+              className={`transition-colors duration-200 ${
+                scrolled ? "hover:text-[var(--ink)]" : "hover:text-white"
+              }`}
+            >
               {t.navBook}
             </a>
-            <a href="#camps" className="hover:text-[#b93815]">
+            <a
+              href="#camps"
+              className={`transition-colors duration-200 ${
+                scrolled ? "hover:text-[var(--ink)]" : "hover:text-white"
+              }`}
+            >
               {t.navCamps}
             </a>
-            <a href="#policy" className="hover:text-[#b93815]">
+            <a
+              href="#policy"
+              className={`transition-colors duration-200 ${
+                scrolled ? "hover:text-[var(--ink)]" : "hover:text-white"
+              }`}
+            >
               {t.navPolicy}
             </a>
-            <Link href="/track" className="hover:text-[#b93815]">
+            <Link
+              href="/track"
+              className={`transition-colors duration-200 ${
+                scrolled ? "hover:text-[var(--ink)]" : "hover:text-white"
+              }`}
+            >
               {t.navTrack}
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2">
-            <LanguageSwitcher compact />
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <LanguageSwitcher compact tone={scrolled || mobileMenuOpen ? "light" : "dark"} />
             <a
               href={telHref}
-              className="hidden items-center gap-1.5 rounded-full bg-[#1e1b18] px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#3a342e] sm:inline-flex"
+              className={`hidden items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium tracking-wide transition-colors duration-200 sm:inline-flex ${
+                scrolled
+                  ? "bg-[var(--ink)] text-[var(--bg)] hover:opacity-90"
+                  : "bg-white/15 text-white backdrop-blur-sm hover:bg-white/25"
+              }`}
             >
-              <Phone className="h-4 w-4" aria-hidden="true" />
-              <span>{t.callNow}</span>
+              <Phone className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
+              <span className="font-mono tabular-nums">{settings.support_phone}</span>
             </a>
+            <button
+              type="button"
+              aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-nav"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors lg:hidden ${
+                scrolled || mobileMenuOpen
+                  ? "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)]"
+                  : "border-white/25 bg-black/25 text-white backdrop-blur-sm"
+              }`}
+            >
+              {mobileMenuOpen ? (
+                <X className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Menu className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
           </div>
         </div>
+
+        {/* Native Slide-Down Mobile Menu */}
+        <AnimatePresence>
+          {mobileMenuOpen && (
+            <motion.nav
+              id="mobile-nav"
+              aria-label="Mobile menu"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.22, ease: EASE_HIMALAYA }}
+              className="overflow-hidden border-t border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] lg:hidden"
+            >
+              <div className="divide-y divide-[var(--border)] px-4 py-2">
+                <a
+                  href="#booking-card"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex min-h-12 items-center justify-between text-sm font-medium text-[var(--accent)]"
+                >
+                  <span>{t.navBook}</span>
+                  <ArrowRight className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                </a>
+                <a
+                  href="#camps"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex min-h-12 items-center justify-between text-sm font-medium text-[var(--ink)]"
+                >
+                  <span>{t.navCamps}</span>
+                  <ArrowRight className="h-4 w-4 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
+                </a>
+                <a
+                  href="#policy"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex min-h-12 items-center justify-between text-sm font-medium text-[var(--ink)]"
+                >
+                  <span>{t.navPolicy}</span>
+                  <ArrowRight className="h-4 w-4 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
+                </a>
+                <Link
+                  href="/track"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex min-h-12 items-center justify-between text-sm font-medium text-[var(--ink)]"
+                >
+                  <span>{t.navTrack}</span>
+                  <ArrowUpRight className="h-4 w-4 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
+                </Link>
+              </div>
+            </motion.nav>
+          )}
+        </AnimatePresence>
       </header>
 
-      {/* Hero */}
-      <section className="mx-auto max-w-6xl px-4 pb-12 pt-6 sm:px-6 sm:pt-10">
-        <div className="grid items-center gap-8 lg:grid-cols-12">
-          <div className="lg:col-span-6">
-            <p className="inline-flex items-center gap-1.5 rounded-full border border-[#d9cebc] bg-white px-3 py-1 text-xs font-semibold text-[#165b3f]">
-              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t.heroEyebrow}</span>
-            </p>
+      <main id="main-content" tabIndex={-1} className="focus:outline-none">
+      {/* Full-Bleed Scene Hero with ABOVE-THE-FOLD Booking Form */}
+      <section
+        id="book"
+        className="relative flex min-h-[100svh] items-center overflow-hidden bg-[var(--band)] pb-12 pt-[calc(5.25rem+env(safe-area-inset-top))] text-white sm:pb-14 sm:pt-24 lg:pb-16 lg:pt-24"
+      >
+        <HeroParallaxBackdrop
+          src="/images/camp-hero.jpg"
+          alt="Alpine base camp tents pitched on stone terraces in the misty Kedarnath valley"
+        />
 
-            <h1 className="mt-4 text-3xl font-extrabold leading-tight tracking-tight text-[#1e1b18] sm:text-5xl">
-              {t.heroTitle}
-            </h1>
-
-            <p className="mt-4 max-w-xl text-base leading-relaxed text-[#4f473e] sm:text-lg">
-              {t.heroSubtitle}
-            </p>
-
-            {/* Clear Price Anchor */}
-            <div className="mt-6 inline-flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-2xl border border-[#e4dbcc] bg-white px-5 py-3.5 shadow-xs">
-              <span className="text-3xl font-extrabold tracking-tight text-[#b93815]">
-                {formatINR(settings.rate_per_person_night)}
-              </span>
-              <span className="text-sm font-semibold text-[#1e1b18]">
-                {t.perPersonNight}
-              </span>
-              <span className="w-full text-xs text-[#5b5349]">
-                {t.marketRateNote}
-              </span>
-            </div>
-
-            <div className="mt-6 flex flex-wrap items-center gap-3">
-              <a
-                href="#book"
-                className="inline-flex min-h-12 items-center justify-center rounded-xl bg-[#b93815] px-6 py-3 text-base font-bold text-white shadow-sm transition-colors hover:bg-[#972c0f]"
+        <div className="relative z-10 mx-auto w-full max-w-7xl px-4 sm:px-8">
+          <div className="grid items-center gap-6 sm:gap-8 lg:grid-cols-12 lg:gap-10">
+            {/* Left: Calm Editorial Headline + Transparent Rate */}
+            <div className="lg:col-span-6">
+              <motion.p
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.55, delay: 0.05, ease: EASE_HIMALAYA }}
+                className="font-mono text-[10.5px] leading-snug tracking-[0.03em] text-white/75 tabular-nums sm:text-xs sm:tracking-[0.06em]"
               >
-                {t.ctaBookNow}
-              </a>
-              <Link
-                href="/track"
-                className="inline-flex min-h-12 items-center justify-center rounded-xl border border-[#cfc5b4] bg-white px-5 py-3 text-sm font-semibold text-[#1e1b18] transition-colors hover:bg-[#f2ece2]"
-              >
-                {t.ctaCheckStatus}
-              </Link>
-              <a
-                href={waHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-[#b9decb] bg-[#ecf6f1] px-4 py-3 text-sm font-semibold text-[#165b3f] hover:bg-[#dff0e7]"
-              >
-                <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                <span>{t.whatsappUs}</span>
-              </a>
-            </div>
-          </div>
+                {t.elevationLine}
+              </motion.p>
 
-          <div className="lg:col-span-6">
-            <figure className="overflow-hidden rounded-2xl border border-[#e4dbcc] bg-white shadow-sm">
-              <img
-                src="/images/camp-hero.jpg"
-                alt="Alpine base camp tents pitched on stone terraces in a misty Himalayan valley near Kedarnath"
-                className="aspect-[16/10] w-full object-cover"
-              />
+              <motion.h1
+                initial={{ opacity: 0, y: 18 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.7, delay: 0.12, ease: EASE_HIMALAYA }}
+                className="font-display mt-3 text-[clamp(2rem,8.5vw,3.85rem)] font-medium leading-[1.06] tracking-[-0.025em] text-white sm:mt-4"
+              >
+                {headlineClean}
+              </motion.h1>
+
+              <motion.p
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.65, delay: 0.22, ease: EASE_HIMALAYA }}
+                className="mt-3 max-w-lg text-sm leading-relaxed text-white/85 sm:mt-4 sm:text-base"
+              >
+                {t.heroSubtitle}
+              </motion.p>
+
+              <motion.div
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.6, delay: 0.3, ease: EASE_HIMALAYA }}
+                className="mt-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-t border-white/20 pt-4 sm:mt-6 sm:justify-start sm:gap-x-8 sm:pt-5"
+              >
+                <div>
+                  <p className="font-mono text-[11px] text-white/70">
+                    {t.perPersonNight}
+                  </p>
+                  <p className="font-display mt-0.5 text-3xl font-medium tracking-[-0.02em] text-white tabular-nums sm:text-4xl">
+                    {formatINR(settings.rate_per_person_night)}
+                  </p>
+                  <p className="mt-0.5 text-xs text-white/70">
+                    {t.marketRateNote}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  <a
+                    href="#booking-card"
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 text-sm font-medium text-white shadow-lg transition-colors active:scale-[0.98] lg:hidden"
+                  >
+                    <span>{t.navBook}</span>
+                    <ArrowRight className="h-4 w-4 rotate-90" strokeWidth={1.8} aria-hidden="true" />
+                  </a>
+                  <Link
+                    href="/track"
+                    className="hidden min-h-11 items-center gap-1.5 border-b border-white/45 pb-1 text-sm font-medium text-white/92 transition-colors duration-200 hover:border-white hover:text-white lg:inline-flex"
+                  >
+                    <span>{t.ctaCheckStatus}</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
+                  </Link>
+                </div>
+              </motion.div>
+
               {settings.show_sample_photo_notice && (
-                <figcaption className="flex items-start gap-2 border-t border-[#e4dbcc] bg-[#f7f2e9] px-4 py-2.5 text-xs text-[#5b5349]">
+                <p className="mt-4 flex items-start gap-1.5 text-[11px] leading-snug text-white/62 sm:mt-5">
                   <AlertCircle
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#b93815]"
+                    className="mt-0.5 h-3 w-3 shrink-0"
+                    strokeWidth={1.6}
                     aria-hidden="true"
                   />
                   <span>{t.samplePhotoBadge}</span>
-                </figcaption>
+                </p>
               )}
-            </figure>
-          </div>
-        </div>
-      </section>
+            </div>
 
-      {/* Booking Form + Live Scarcity */}
-      <section
-        id="book"
-        className="border-y border-[#e4dbcc] bg-[#f4eee4] py-12 sm:py-16"
-      >
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="grid gap-8 lg:grid-cols-12">
-            <div className="lg:col-span-7">
-              <div className="rounded-2xl border border-[#e0d6c6] bg-white p-5 shadow-sm sm:p-7">
+            {/* Right: Instant Above-the-Fold Booking Card */}
+            <motion.div
+              id="booking-card"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.68, delay: 0.24, ease: EASE_HIMALAYA }}
+              className="scroll-mt-20 rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-4 text-[var(--ink)] shadow-[0_28px_72px_-24px_rgba(0,0,0,0.55)] sm:rounded-xl sm:p-6 lg:col-span-6"
+            >
+              <div className="border-b border-[var(--border)] pb-3.5">
                 <h2
                   id="booking-form-heading"
-                  className="text-2xl font-bold tracking-tight text-[#1e1b18]"
+                  className="font-display text-xl font-semibold tracking-[-0.015em] text-[var(--ink)] sm:text-2xl"
                 >
                   {t.bookHeading}
                 </h2>
-                <p className="mt-1 text-sm text-[#5b5349]">{t.bookSubtitle}</p>
 
-                {/* Live Availability Banner */}
+                {/* Editorial Real-Time Availability Line (No tinted alert box) */}
                 <div
                   role="status"
                   aria-live="polite"
-                  className={`mt-5 flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-semibold ${
+                  className={`mt-3 border-l-2 pl-3 py-0.5 ${
                     availLoading
-                      ? "border-[#e4dbcc] bg-[#faf7f2] text-[#5b5349]"
+                      ? "border-[var(--border-strong)] text-[var(--ink-muted)]"
                       : minRemaining !== null && minRemaining <= 0
-                      ? "border-red-200 bg-red-50 text-red-800"
-                      : minRemaining !== null && minRemaining <= 10
-                      ? "border-[#f3c3b5] bg-[#fff3ef] text-[#972c0f]"
-                      : "border-[#b9decb] bg-[#ecf6f1] text-[#165b3f]"
+                      ? "border-red-700 text-red-800"
+                      : "border-[var(--accent)] text-[var(--ink)]"
                   }`}
                 >
-                  <Tent className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    {availLoading
-                      ? t.scarcityChecking
-                      : availError
-                      ? availError
-                      : minRemaining !== null && minRemaining <= 0
-                      ? t.scarcitySoldOut
-                      : formatTemplate(t.scarcityLeft, {
-                          count: minRemaining ?? 0,
-                        })}
-                  </span>
-                </div>
-
-                <form
-                  onSubmit={handleBookingSubmit}
-                  aria-labelledby="booking-form-heading"
-                  className="mt-6 space-y-5"
-                  noValidate
-                >
-                  <fieldset className="grid gap-4 sm:grid-cols-3">
-                    <legend className="visually-hidden">Stay dates and guests</legend>
-
-                    <div className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor="check_in"
-                        className="text-sm font-semibold text-[#1e1b18]"
-                      >
-                        {t.checkInLabel} <span aria-hidden="true">*</span>
-                      </label>
-                      <input
-                        id="check_in"
-                        name="check_in"
-                        type="date"
-                        required
-                        min={defaultDate}
-                        value={checkIn}
-                        onChange={(e) => setCheckIn(e.target.value)}
-                        className="min-h-12 rounded-xl border border-[#cfc5b4] bg-white px-3 text-base text-[#1e1b18]"
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2 text-xs font-semibold sm:text-[13px]">
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          availLoading
+                            ? "bg-[var(--ink-muted)]"
+                            : minRemaining !== null && minRemaining <= 0
+                            ? "bg-red-700"
+                            : "bg-[var(--accent)]"
+                        }`}
+                      />
+                      <AnimatePresence mode="wait">
+                        <motion.span
+                          key={availLoading ? "loading" : String(minRemaining)}
+                          initial={{ opacity: 0, y: 3 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -3 }}
+                          transition={{ duration: 0.2, ease: EASE_HIMALAYA }}
+                          className={`tabular-nums ${
+                            minRemaining !== null && minRemaining <= 12 && minRemaining > 0
+                              ? "text-[var(--accent)]"
+                              : ""
+                          }`}
+                        >
+                          {availLoading
+                            ? t.scarcityChecking
+                            : availError
+                            ? availError
+                            : minRemaining !== null && minRemaining <= 0
+                            ? t.scarcitySoldOut
+                            : formatTemplate(t.scarcityLeft, {
+                                count: minRemaining ?? 0,
+                              })}
+                        </motion.span>
+                      </AnimatePresence>
+                    </div>
+                    {!availLoading && totalCapacity > 0 && minRemaining !== null && (
+                      <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
+                        {minRemaining}/{totalCapacity}
+                      </span>
+                    )}
+                  </div>
+                  {!availLoading && totalCapacity > 0 && minRemaining !== null && (
+                    <div className="mt-2 h-[2px] w-full overflow-hidden bg-[var(--border)]">
+                      <div
+                        style={{
+                          width: `${Math.max(
+                            4,
+                            Math.min(
+                              100,
+                              Math.round(
+                                ((totalCapacity - minRemaining) / totalCapacity) *
+                                  100
+                              )
+                            )
+                          )}%`,
+                        }}
+                        className="h-full bg-[var(--accent)] transition-all duration-500"
                       />
                     </div>
+                  )}
+                </div>
+              </div>
 
-                    <div className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor="nights"
-                        className="text-sm font-semibold text-[#1e1b18]"
+              <form
+                onSubmit={handleBookingSubmit}
+                aria-labelledby="booking-form-heading"
+                className="mt-4 space-y-3.5"
+                noValidate
+              >
+                {tentTypes.length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="tent_type_id"
+                      className="text-[11px] font-medium leading-tight text-[var(--ink-secondary)]"
+                    >
+                      Camp &amp; tent type *
+                    </label>
+                    <div className="relative overflow-hidden rounded-lg focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--accent)]">
+                      <select
+                        id="tent_type_id"
+                        name="tent_type_id"
+                        value={activeTentType?.id ?? ""}
+                        onChange={(e) => {
+                          setSelectedTentTypeId(e.target.value);
+                          setFormError(null);
+                        }}
+                        className="ktb-select box-border h-12 w-full appearance-none rounded-lg border border-[var(--border-strong)] bg-[var(--input-bg)] pl-3 pr-8 text-base text-[var(--ink)] transition-colors duration-200 hover:border-[var(--accent)] focus-visible:outline-none sm:h-11 sm:text-sm"
                       >
-                        {t.nightsLabel} <span aria-hidden="true">*</span>
-                      </label>
+                        {tentTypes.map((tt) => (
+                          <option key={tt.id} value={tt.id}>
+                            {tt.camp_name} — {tt.name} ({formatINR(tt.customer_price)}/night)
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <fieldset className="grid items-end gap-3 sm:grid-cols-3">
+                  <legend className="visually-hidden">Stay dates and guests</legend>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="check_in"
+                      className="text-[11px] font-medium leading-tight text-[var(--ink-secondary)]"
+                    >
+                      {t.checkInLabel} *
+                    </label>
+                    <input
+                      id="check_in"
+                      name="check_in"
+                      type="date"
+                      required
+                      min={defaultDate}
+                      value={checkIn}
+                      onChange={(e) => {
+                        setCheckIn(e.target.value);
+                        trackEvent("date_changed", {
+                          language: lang,
+                          meta: { check_in: e.target.value },
+                        });
+                      }}
+                      className="box-border h-12 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--input-bg)] px-2.5 font-mono text-base leading-normal text-[var(--ink)] tabular-nums transition-colors duration-200 hover:border-[var(--accent)] sm:h-11 sm:text-xs"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="nights"
+                      className="text-[11px] font-medium leading-tight text-[var(--ink-secondary)]"
+                    >
+                      {t.nightsLabel} *
+                    </label>
+                    <div className="relative overflow-hidden rounded-lg focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--accent)]">
                       <select
                         id="nights"
                         name="nights"
                         value={nights}
-                        onChange={(e) => setNights(Number(e.target.value))}
-                        className="min-h-12 rounded-xl border border-[#cfc5b4] bg-white px-3 text-base text-[#1e1b18]"
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setNights(val);
+                          trackEvent("nights_changed", {
+                            language: lang,
+                            meta: { nights: val },
+                          });
+                        }}
+                        className="ktb-select box-border h-12 w-full appearance-none rounded-lg border border-[var(--border-strong)] bg-[var(--input-bg)] pl-2.5 pr-8 text-base text-[var(--ink)] transition-colors duration-200 hover:border-[var(--accent)] focus-visible:outline-none sm:h-11 sm:text-sm"
                       >
                         {[1, 2, 3, 4, 5, 6, 7].map((n) => (
                           <option key={n} value={n}>
-                            {n} {n === 1 ? "Night" : "Nights"}
+                            {n} {n === 1 ? t.nightSingular : t.nightPlural}
                           </option>
                         ))}
                       </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
                     </div>
+                  </div>
 
-                    <div className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor="persons"
-                        className="text-sm font-semibold text-[#1e1b18]"
-                      >
-                        {t.personsLabel} <span aria-hidden="true">*</span>
-                      </label>
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="persons"
+                      className="text-[11px] font-medium leading-tight text-[var(--ink-secondary)]"
+                    >
+                      {t.personsLabel} *
+                    </label>
+                    <div className="relative overflow-hidden rounded-lg focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--accent)]">
                       <select
                         id="persons"
                         name="persons"
                         value={persons}
-                        onChange={(e) => setPersons(Number(e.target.value))}
-                        className="min-h-12 rounded-xl border border-[#cfc5b4] bg-white px-3 text-base text-[#1e1b18]"
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setPersons(val);
+                          trackEvent("persons_changed", {
+                            language: lang,
+                            meta: { persons: val },
+                          });
+                        }}
+                        className="ktb-select box-border h-12 w-full appearance-none rounded-lg border border-[var(--border-strong)] bg-[var(--input-bg)] pl-2.5 pr-8 text-base text-[var(--ink)] transition-colors duration-200 hover:border-[var(--accent)] focus-visible:outline-none sm:h-11 sm:text-sm"
                       >
                         {Array.from({ length: 20 }, (_, i) => i + 1).map((p) => (
                           <option key={p} value={p}>
-                            {p} {p === 1 ? "Person" : "Persons"}
+                            {p} {p === 1 ? t.personSingular : t.personPlural}
                           </option>
                         ))}
                       </select>
-                    </div>
-                  </fieldset>
-
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor="pilgrim_name"
-                        className="text-sm font-semibold text-[#1e1b18]"
-                      >
-                        {t.fullNameLabel} <span aria-hidden="true">*</span>
-                      </label>
-                      <input
-                        ref={nameInputRef}
-                        id="pilgrim_name"
-                        name="pilgrim_name"
-                        type="text"
-                        required
-                        autoComplete="name"
-                        value={fullName}
-                        onChange={(e) => {
-                          setFullName(e.target.value);
-                          if (formError) setFormError(null);
-                        }}
-                        placeholder="e.g. Rajesh Kumar"
-                        className="min-h-12 rounded-xl border border-[#cfc5b4] bg-white px-3.5 text-base text-[#1e1b18]"
-                      />
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor="pilgrim_phone"
-                        className="text-sm font-semibold text-[#1e1b18]"
-                      >
-                        {t.phoneLabel} <span aria-hidden="true">*</span>
-                      </label>
-                      <input
-                        ref={phoneInputRef}
-                        id="pilgrim_phone"
-                        name="pilgrim_phone"
-                        type="tel"
-                        inputMode="numeric"
-                        required
-                        autoComplete="tel-national"
-                        maxLength={13}
-                        value={phone}
-                        onChange={(e) => {
-                          setPhone(e.target.value);
-                          if (formError) setFormError(null);
-                        }}
-                        placeholder="98XXXXXXXX"
-                        className="min-h-12 rounded-xl border border-[#cfc5b4] bg-white px-3.5 text-base text-[#1e1b18]"
+                      <ChevronDown
+                        className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
                       />
                     </div>
                   </div>
+                </fieldset>
 
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor="pilgrim_whatsapp"
-                        className="text-sm font-semibold text-[#1e1b18]"
-                      >
-                        {t.whatsappLabel}{" "}
-                        <span className="font-normal text-[#5b5349]">
-                          ({t.regOptional})
-                        </span>
-                      </label>
-                      <input
-                        id="pilgrim_whatsapp"
-                        name="pilgrim_whatsapp"
-                        type="tel"
-                        inputMode="numeric"
-                        value={whatsapp}
-                        onChange={(e) => setWhatsapp(e.target.value)}
-                        aria-describedby="wa-hint"
-                        placeholder="Same as mobile"
-                        className="min-h-12 rounded-xl border border-[#cfc5b4] bg-white px-3.5 text-base text-[#1e1b18]"
-                      />
-                      <span id="wa-hint" className="text-xs text-[#5b5349]">
-                        {t.whatsappHint}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor="reg_number"
-                        className="text-sm font-semibold text-[#1e1b18]"
-                      >
-                        {t.regNumberLabel}{" "}
-                        <span className="font-normal text-[#5b5349]">
-                          ({t.regOptional})
-                        </span>
-                      </label>
-                      <input
-                        id="reg_number"
-                        name="reg_number"
-                        type="text"
-                        autoCorrect="off"
-                        autoCapitalize="characters"
-                        spellCheck={false}
-                        value={regNumber}
-                        onChange={(e) => setRegNumber(e.target.value)}
-                        placeholder="UK-2027-..."
-                        className="min-h-12 rounded-xl border border-[#cfc5b4] bg-white px-3.5 text-base text-[#1e1b18]"
-                      />
-                      <a
-                        href={settings.official_registration_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#165b3f] hover:underline"
-                      >
-                        <span>{t.officialRegLink}</span>
-                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    </div>
-                  </div>
-
-                  {formError && (
-                    <div
-                      role="alert"
-                      className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800"
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="pilgrim_name"
+                      className="text-[11px] font-medium text-[var(--ink-secondary)]"
                     >
-                      <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>{formError}</span>
-                    </div>
+                      {t.fullNameLabel} *
+                    </label>
+                    <input
+                      ref={nameInputRef}
+                      id="pilgrim_name"
+                      name="pilgrim_name"
+                      type="text"
+                      required
+                      autoComplete="name"
+                      value={fullName}
+                      onChange={(e) => {
+                        setFullName(e.target.value);
+                        if (formError) setFormError(null);
+                        if (fieldErrors.pilgrim_name) {
+                          setFieldErrors((prev) => ({ ...prev, pilgrim_name: "" }));
+                        }
+                      }}
+                      onBlur={() => {
+                        if (fullName.trim().length >= 2) {
+                          trackEvent("name_entered", { language: lang });
+                        }
+                      }}
+                      aria-invalid={Boolean(fieldErrors.pilgrim_name)}
+                      aria-describedby={
+                        fieldErrors.pilgrim_name ? "err-pilgrim-name" : undefined
+                      }
+                      placeholder="Rajesh Kumar"
+                      className={`h-12 rounded-lg border bg-[var(--input-bg)] px-3 text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors duration-200 hover:border-[var(--accent)] sm:h-11 sm:text-sm ${
+                        fieldErrors.pilgrim_name
+                          ? "border-red-600"
+                          : "border-[var(--border-strong)]"
+                      }`}
+                    />
+                    {fieldErrors.pilgrim_name && (
+                      <p
+                        id="err-pilgrim-name"
+                        role="alert"
+                        className="text-[11px] font-medium text-red-700"
+                      >
+                        {fieldErrors.pilgrim_name}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="pilgrim_phone"
+                      className="text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      {t.phoneLabel} *
+                    </label>
+                    <input
+                      ref={phoneInputRef}
+                      id="pilgrim_phone"
+                      name="pilgrim_phone"
+                      type="tel"
+                      inputMode="numeric"
+                      required
+                      autoComplete="tel-national"
+                      maxLength={13}
+                      value={phone}
+                      onChange={(e) => {
+                        setPhone(e.target.value);
+                        if (formError) setFormError(null);
+                        if (fieldErrors.pilgrim_phone) {
+                          setFieldErrors((prev) => ({ ...prev, pilgrim_phone: "" }));
+                        }
+                      }}
+                      onBlur={() => {
+                        const check = validateIndianPhone(phone);
+                        if (check.valid) {
+                          captureLead({
+                            phone: check.normalized,
+                            whatsapp: sameAsPhoneForWa
+                              ? check.normalized
+                              : whatsapp.trim(),
+                            name: fullName.trim(),
+                            preferred_language: lang,
+                            check_in: checkIn,
+                            nights,
+                            persons,
+                            estimated_amount:
+                              settings.rate_per_person_night * persons * nights +
+                                Math.round(
+                                  (settings.rate_per_person_night *
+                                    persons *
+                                    nights *
+                                    gstPercent) /
+                                    100
+                                ),
+                            last_step: "entered_phone",
+                          });
+                        } else if (phone.trim().length > 0) {
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            pilgrim_phone: check.error || t.errPhone,
+                          }));
+                        }
+                      }}
+                      aria-invalid={Boolean(fieldErrors.pilgrim_phone)}
+                      aria-describedby={
+                        fieldErrors.pilgrim_phone ? "err-pilgrim-phone" : undefined
+                      }
+                      placeholder="98XXXXXXXX"
+                      className={`h-12 rounded-lg border bg-[var(--input-bg)] px-3 font-mono text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)] tabular-nums transition-colors duration-200 hover:border-[var(--accent)] sm:h-11 sm:text-sm ${
+                        fieldErrors.pilgrim_phone
+                          ? "border-red-600"
+                          : "border-[var(--border-strong)]"
+                      }`}
+                    />
+                    {fieldErrors.pilgrim_phone && (
+                      <p
+                        id="err-pilgrim-phone"
+                        role="alert"
+                        className="text-[11px] font-medium text-red-700"
+                      >
+                        {fieldErrors.pilgrim_phone}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Clean inline checkbox: Same as WhatsApp number */}
+                <label className="-mt-1.5 inline-flex min-h-9 cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ink-secondary)] select-none hover:text-[var(--ink)]">
+                  <input
+                    id="same_as_whatsapp"
+                    type="checkbox"
+                    checked={sameAsPhoneForWa}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setSameAsPhoneForWa(checked);
+                      if (checked) {
+                        setWhatsapp("");
+                        setFieldErrors((prev) => ({ ...prev, pilgrim_whatsapp: "" }));
+                      }
+                    }}
+                    className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
+                  />
+                  <span>Same number on WhatsApp</span>
+                </label>
+
+                <div
+                  className={`grid gap-3 ${
+                    sameAsPhoneForWa ? "sm:grid-cols-1" : "sm:grid-cols-2"
+                  }`}
+                >
+                  {!sameAsPhoneForWa && (
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="pilgrim_whatsapp"
+                      className="text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      {t.whatsappLabel}{" "}
+                      <span className="text-[var(--ink-muted)]">({t.regOptional})</span>
+                    </label>
+                    <input
+                      id="pilgrim_whatsapp"
+                      name="pilgrim_whatsapp"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={13}
+                      value={whatsapp}
+                      onChange={(e) => {
+                        setWhatsapp(e.target.value);
+                        if (fieldErrors.pilgrim_whatsapp) {
+                          setFieldErrors((prev) => ({ ...prev, pilgrim_whatsapp: "" }));
+                        }
+                      }}
+                      onBlur={() => {
+                        const phoneCheck = validateIndianPhone(phone);
+                        if (phoneCheck.valid) {
+                          const waCheck = whatsapp.trim()
+                            ? validateIndianPhone(whatsapp)
+                            : null;
+                          if (waCheck && !waCheck.valid) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              pilgrim_whatsapp:
+                                waCheck.error || "Enter a valid active WhatsApp number.",
+                            }));
+                            return;
+                          }
+                          captureLead({
+                            phone: phoneCheck.normalized,
+                            whatsapp: waCheck?.valid ? waCheck.normalized : "",
+                            name: fullName.trim(),
+                            preferred_language: lang,
+                            check_in: checkIn,
+                            nights,
+                            persons,
+                            estimated_amount:
+                              settings.rate_per_person_night * persons * nights +
+                                Math.round(
+                                  (settings.rate_per_person_night *
+                                    persons *
+                                    nights *
+                                    gstPercent) /
+                                    100
+                                ),
+                            last_step: "entered_phone",
+                          });
+                        } else if (whatsapp.trim().length > 0) {
+                          const waCheck = validateIndianPhone(whatsapp);
+                          if (!waCheck.valid) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              pilgrim_whatsapp:
+                                waCheck.error || "Enter a valid active WhatsApp number.",
+                            }));
+                          }
+                        }
+                      }}
+                      aria-invalid={Boolean(fieldErrors.pilgrim_whatsapp)}
+                      aria-describedby={
+                        fieldErrors.pilgrim_whatsapp ? "err-pilgrim-whatsapp" : undefined
+                      }
+                      placeholder="98XXXXXXXX"
+                      className={`h-12 rounded-lg border bg-[var(--input-bg)] px-3 font-mono text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)] tabular-nums transition-colors duration-200 hover:border-[var(--accent)] sm:h-11 sm:text-sm ${
+                        fieldErrors.pilgrim_whatsapp
+                          ? "border-red-600"
+                          : "border-[var(--border-strong)]"
+                      }`}
+                    />
+                    {fieldErrors.pilgrim_whatsapp && (
+                      <p
+                        id="err-pilgrim-whatsapp"
+                        role="alert"
+                        className="text-[11px] font-medium text-red-700"
+                      >
+                        {fieldErrors.pilgrim_whatsapp}
+                      </p>
+                    )}
+                  </div>
                   )}
 
-                  {/* Summary Strip */}
-                  <div className="rounded-xl border border-[#e4dbcc] bg-[#faf7f2] p-4">
-                    <div className="flex items-center justify-between text-sm text-[#4f473e]">
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="reg_number"
+                      className="text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      {t.regNumberLabel}{" "}
+                      <span className="text-[var(--ink-muted)]">({t.regOptional})</span>
+                    </label>
+                    <input
+                      id="reg_number"
+                      name="reg_number"
+                      type="text"
+                      autoCorrect="off"
+                      autoCapitalize="characters"
+                      spellCheck={false}
+                      value={regNumber}
+                      onChange={(e) => {
+                        setRegNumber(e.target.value);
+                        if (fieldErrors.registration_number) {
+                          setFieldErrors((prev) => ({ ...prev, registration_number: "" }));
+                        }
+                      }}
+                      aria-invalid={Boolean(fieldErrors.registration_number)}
+                      aria-describedby={
+                        fieldErrors.registration_number
+                          ? "err-reg-number"
+                          : undefined
+                      }
+                      placeholder="UK-2027"
+                      className={`h-12 rounded-lg border bg-[var(--input-bg)] px-3 font-mono text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors duration-200 hover:border-[var(--accent)] sm:h-11 sm:text-sm ${
+                        fieldErrors.registration_number
+                          ? "border-red-600"
+                          : "border-[var(--border-strong)]"
+                      }`}
+                    />
+                    {fieldErrors.registration_number && (
+                      <p
+                        id="err-reg-number"
+                        role="alert"
+                        className="text-[11px] font-medium text-red-700"
+                      >
+                        {fieldErrors.registration_number}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {formError && (
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800"
+                  >
+                    <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                    <span>{formError}</span>
+                  </div>
+                )}
+
+                <div className="border-t border-[var(--border)] pt-3.5">
+                  <div className="space-y-1 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                    <div className="flex items-center justify-between gap-2">
                       <span>
-                        {formatINR(settings.rate_per_person_night)} × {persons}{" "}
-                        × {nights}
+                        {formatINR(effectiveRate)} × {persons} × {nights}
+                        {activeTentType ? ` (${activeTentType.name})` : ""}
                       </span>
-                      <span className="font-semibold text-[#1e1b18]">
+                      <span>{formatINR(subtotalAmount)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[var(--ink-muted)]">
+                      <span>GST ({gstPercent}%)</span>
+                      <span>{formatINR(gstAmount)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[var(--ink-muted)]">
+                      <span>Stay dates</span>
+                      <span>
                         {formatDisplayDate(checkIn)} → {formatDisplayDate(checkOut)}
                       </span>
                     </div>
-                    <div className="mt-2 flex items-baseline justify-between border-t border-[#e4dbcc] pt-2">
-                      <span className="text-base font-bold text-[#1e1b18]">
+                  </div>
+
+                  <div className="mt-2.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-baseline justify-between gap-2 sm:block">
+                      <p className="text-[11px] text-[var(--ink-muted)]">
                         {t.totalPayable}
-                      </span>
-                      <span className="text-2xl font-extrabold text-[#b93815]">
-                        {formatINR(upfrontAmount)}
-                      </span>
+                      </p>
+                      <AnimatePresence mode="wait">
+                        <motion.p
+                          key={upfrontAmount}
+                          initial={{ opacity: 0.4, y: 3 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.2, ease: EASE_HIMALAYA }}
+                          className="font-display text-2xl font-medium tracking-[-0.02em] text-[var(--ink)] tabular-nums"
+                        >
+                          {formatINR(upfrontAmount)}
+                        </motion.p>
+                      </AnimatePresence>
                     </div>
-                    <p className="mt-1 text-xs text-[#5b5349]">
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-5 py-2.5 text-sm font-medium text-white transition-colors duration-200 hover:bg-[var(--accent-hover)] active:scale-[0.985] disabled:opacity-60 sm:min-h-11 sm:w-auto"
+                    >
+                      <span>
+                        {submitting ? t.submittingBtn : t.submitBookingBtn}
+                      </span>
+                      {!submitting && (
+                        <ArrowRight className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-col gap-1.5 text-[11px] text-[var(--ink-muted)] sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                    <span>
                       {formatTemplate(t.upfrontNote, {
                         pct: settings.payment_percent_upfront,
                       })}
-                    </p>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="flex min-h-13 w-full items-center justify-center rounded-xl bg-[#b93815] px-6 py-3.5 text-base font-bold text-white shadow-sm transition-colors hover:bg-[#972c0f] disabled:opacity-60"
-                  >
-                    {submitting
-                      ? t.submittingBtn
-                      : `${t.submitBookingBtn} • ${formatINR(upfrontAmount)}`}
-                  </button>
-                </form>
-              </div>
-            </div>
-
-            {/* Right Sidebar: Trust + Inclusions */}
-            <aside className="space-y-5 lg:col-span-5">
-              <div className="overflow-hidden rounded-2xl border border-[#e0d6c6] bg-white shadow-sm">
-                <img
-                  src="/images/tent-interior.jpg"
-                  alt="Clean alpine tent interior with neat mattresses, thick folded woollen blankets, and warm lantern"
-                  className="aspect-[4/3] w-full object-cover"
-                />
-                <div className="p-5">
-                  <h3 className="text-lg font-bold text-[#1e1b18]">
-                    {t.inclusionsTitle}
-                  </h3>
-                  <p className="mt-2 text-sm leading-relaxed text-[#4f473e]">
-                    {settings.inclusions_summary}
-                  </p>
-                  <div className="mt-4 flex flex-wrap gap-3 border-t border-[#e4dbcc] pt-3 text-xs font-medium text-[#4f473e]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <CalendarDays className="h-3.5 w-3.5 text-[#b93815]" aria-hidden="true" />
-                      {t.policyCheckInOut}: {settings.check_in_time} /{" "}
-                      {settings.check_out_time}
                     </span>
+                    <a
+                      href={settings.official_registration_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-9 items-center gap-0.5 font-medium text-[var(--trust-ink)] hover:underline sm:min-h-0"
+                    >
+                      <span>{t.officialRegLink}</span>
+                      <ArrowUpRight className="h-3 w-3" strokeWidth={1.6} aria-hidden="true" />
+                    </a>
                   </div>
                 </div>
-              </div>
-
-              <div className="rounded-2xl border border-[#e0d6c6] bg-white p-5 shadow-sm">
-                <h3 className="text-base font-bold text-[#1e1b18]">
-                  {t.trustTitle}
-                </h3>
-                <ul className="mt-4 space-y-3.5 text-sm">
-                  <li className="flex gap-3">
-                    <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#165b3f]" aria-hidden="true" />
-                    <div>
-                      <strong className="block text-[#1e1b18]">
-                        {t.trust1Title}
-                      </strong>
-                      <span className="text-[#5b5349]">{t.trust1Desc}</span>
-                    </div>
-                  </li>
-                  <li className="flex gap-3">
-                    <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#165b3f]" aria-hidden="true" />
-                    <div>
-                      <strong className="block text-[#1e1b18]">
-                        {t.trust2Title}
-                      </strong>
-                      <span className="text-[#5b5349]">{t.trust2Desc}</span>
-                    </div>
-                  </li>
-                  <li className="flex gap-3">
-                    <Phone className="mt-0.5 h-5 w-5 shrink-0 text-[#165b3f]" aria-hidden="true" />
-                    <div>
-                      <strong className="block text-[#1e1b18]">
-                        {t.trust3Title}
-                      </strong>
-                      <span className="text-[#5b5349]">{t.trust3Desc}</span>
-                    </div>
-                  </li>
-                </ul>
-
-                <div className="mt-5 flex flex-wrap gap-2 border-t border-[#e4dbcc] pt-4">
-                  <a
-                    href={telHref}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1e1b18] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#3a342e]"
-                  >
-                    <Phone className="h-4 w-4" aria-hidden="true" />
-                    {settings.support_phone}
-                  </a>
-                </div>
-              </div>
-            </aside>
+              </form>
+            </motion.div>
           </div>
         </div>
       </section>
 
-      {/* Partner Camps */}
-      <section id="camps" className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
-        <h2 className="text-2xl font-bold tracking-tight text-[#1e1b18] sm:text-3xl">
-          {t.campsTitle}
-        </h2>
-        <p className="mt-1 text-sm text-[#5b5349] sm:text-base">
-          {t.campsSubtitle}
-        </p>
+      {/* Tent Interior & What's Included Editorial Spread */}
+      <section className="mx-auto max-w-7xl px-5 py-20 sm:px-8 sm:py-24">
+        <Reveal className="grid items-center gap-8 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] lg:grid-cols-12">
+          <div className="overflow-hidden lg:col-span-6">
+            <img
+              src="/images/tent-interior.jpg"
+              alt="Clean alpine tent interior with neat mattresses, folded thick woollen blankets, and warm battery lantern"
+              className="aspect-[4/3] w-full object-cover"
+            />
+          </div>
+
+          <div className="p-6 sm:p-10 lg:col-span-6">
+            <h2 className="font-display text-2xl font-medium text-[var(--ink)] sm:text-3xl">
+              {t.inclusionsTitle}
+            </h2>
+            <p className="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
+              {displayInclusions}
+            </p>
+
+            <dl className="mt-6 divide-y divide-[var(--border)] border-y border-[var(--border)] text-sm">
+              <div className="flex items-center justify-between py-3">
+                <dt className="text-[var(--ink-muted)]">{t.policyCheckInOut}</dt>
+                <dd className="font-mono text-xs text-[var(--ink)] tabular-nums">
+                  {settings.check_in_time} / {settings.check_out_time}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between py-3">
+                <dt className="text-[var(--ink-muted)]">{t.seasonLabel}</dt>
+                <dd className="font-mono text-xs text-[var(--ink)] tabular-nums">
+                  {formatDisplayDate(settings.season_start)} –{" "}
+                  {formatDisplayDate(settings.season_end)}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2">
+              <a
+                href={telHref}
+                className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--ink)] hover:text-[var(--accent)]"
+              >
+                <Phone className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
+                <span className="font-mono tabular-nums">
+                  {settings.support_phone}
+                </span>
+              </a>
+              <a
+                href={waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-[var(--trust-ink)] hover:underline"
+              >
+                <MessageCircle
+                  className="h-4 w-4"
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                />
+                <span>{t.whatsappUs}</span>
+              </a>
+            </div>
+          </div>
+        </Reveal>
+      </section>
+
+      {/* Editorial Numbered Trust Ledger (no SaaS card boxes) */}
+      <section className="mx-auto max-w-7xl px-5 pb-20 sm:px-8 sm:pb-28">
+        <Reveal>
+          <p className="font-mono text-xs text-[var(--ink-muted)]">{t.eyebrowVerification}</p>
+          <h2 className="font-display mt-2 max-w-2xl text-3xl font-medium tracking-[-0.02em] text-[var(--ink)] sm:text-4xl">
+            {t.trustTitle}
+          </h2>
+        </Reveal>
+
+        <div className="mt-12">
+          {[
+            { num: "01", title: t.trust1Title, desc: t.trust1Desc },
+            { num: "02", title: t.trust2Title, desc: t.trust2Desc },
+            { num: "03", title: t.trust3Title, desc: t.trust3Desc },
+          ].map((item, idx) => (
+            <div key={item.num}>
+              <HairlineRule delay={idx * 0.06} />
+              <Reveal
+                delay={idx * 0.08}
+                className="grid gap-3 py-8 md:grid-cols-12 md:items-baseline md:gap-8"
+              >
+                <span className="font-mono text-xs text-[var(--ink-muted)] tabular-nums md:col-span-2">
+                  {item.num}
+                </span>
+                <h3 className="font-display text-2xl font-medium text-[var(--ink)] md:col-span-4">
+                  {item.title}
+                </h3>
+                <p className="max-w-xl text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base md:col-span-6">
+                  {item.desc}
+                </p>
+              </Reveal>
+            </div>
+          ))}
+          <HairlineRule delay={0.22} />
+        </div>
+      </section>
+
+      {/* Asymmetric Partner Camps Showcase */}
+      <section id="camps" className="mx-auto max-w-7xl px-5 pb-24 sm:px-8 sm:pb-32">
+        <Reveal className="flex flex-col justify-between gap-4 border-b border-[var(--border)] pb-6 sm:flex-row sm:items-end">
+          <div>
+            <p className="font-mono text-xs text-[var(--ink-muted)]">{t.eyebrowBaseCamps}</p>
+            <h2 className="font-display mt-2 text-3xl font-medium tracking-[-0.02em] text-[var(--ink)] sm:text-4xl">
+              {t.campsTitle}
+            </h2>
+          </div>
+          <p className="max-w-md text-sm text-[var(--ink-secondary)]">{t.campsSubtitle}</p>
+        </Reveal>
 
         {vendors.length === 0 ? (
-          <div className="mt-6 rounded-2xl border border-[#e4dbcc] bg-white p-6 text-sm text-[#5b5349]">
-            Partner camps are being finalized for the 2027 Kedarnath season. Please call{" "}
-            <a href={telHref} className="font-semibold text-[#b93815] underline">
+          <Reveal className="py-12 text-sm text-[var(--ink-secondary)]">
+            {t.campsEmptyNotice}{" "}
+            <a href={telHref} className="font-mono text-[var(--accent)] underline">
               {settings.support_phone}
-            </a>{" "}
-            for updates.
-          </div>
+            </a>
+          </Reveal>
         ) : (
-          <div className="mt-6 grid gap-6 md:grid-cols-2">
-            {vendors.map((v) => (
-              <article
+          <div className="mt-12 space-y-16 sm:space-y-24">
+            {vendors.map((v, idx) => (
+              <Reveal
                 key={v.id}
-                className="overflow-hidden rounded-2xl border border-[#e4dbcc] bg-white shadow-xs"
+                delay={idx * 0.06}
+                className="grid items-center gap-8 lg:grid-cols-12 lg:gap-12"
               >
-                <img
-                  src={v.photo_urls[0] || "/images/camp-hero.jpg"}
-                  alt={v.camp_name}
-                  className="aspect-[16/9] w-full object-cover"
-                />
-                <div className="p-5">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-lg font-bold text-[#1e1b18]">
-                        {v.camp_name}
-                      </h3>
-                      <p className="mt-0.5 flex items-center gap-1 text-xs text-[#5b5349]">
-                        <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                        {v.location}
-                      </p>
-                    </div>
-                    {v.is_sample && (
-                      <span className="rounded-full border border-[#e4dbcc] bg-[#faf7f2] px-2.5 py-1 text-xs font-medium text-[#5b5349]">
-                        Sample listing
-                      </span>
-                    )}
-                  </div>
+                <div
+                  className={`overflow-hidden rounded-xl bg-[var(--surface-muted)] lg:col-span-7 ${
+                    idx % 2 === 1 ? "lg:order-2" : ""
+                  }`}
+                >
+                  <img
+                    src={v.photo_urls[0] || "/images/camp-hero.jpg"}
+                    alt={v.camp_name}
+                    className="aspect-[16/10] w-full object-cover transition-transform duration-700 ease-out hover:scale-[1.02]"
+                  />
+                </div>
 
-                  <div className="mt-4 flex flex-wrap gap-3 text-xs font-semibold text-[#165b3f]">
-                    <span className="rounded-full bg-[#ecf6f1] px-3 py-1">
+                <div
+                  className={`lg:col-span-5 ${
+                    idx % 2 === 1 ? "lg:order-1" : ""
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono text-xs text-[var(--ink-muted)] tabular-nums">
+                    <span className="whitespace-nowrap">
                       {formatTemplate(t.distanceFromTemple, {
                         m: v.distance_from_temple_m,
                       })}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#faf7f2] px-3 py-1 text-[#1e1b18]">
-                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="whitespace-nowrap before:mr-3 before:content-['·']">
                       {formatTemplate(t.capacityLabel, {
                         n: v.capacity_per_night,
                       })}
                     </span>
+                    {v.is_sample && (
+                      <span className="whitespace-nowrap rounded border border-[var(--border-strong)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                        {t.sampleListing}
+                      </span>
+                    )}
                   </div>
 
-                  <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-[#4f473e]">
+                  <h3 className="font-display mt-3 text-3xl font-medium tracking-[-0.015em] text-[var(--ink)]">
+                    {v.camp_name}
+                  </h3>
+
+                  <p className="mt-2 flex items-center gap-1.5 text-sm text-[var(--ink-secondary)]">
+                    <MapPin
+                      className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
+                      strokeWidth={1.6}
+                      aria-hidden="true"
+                    />
+                    <span>{v.location}</span>
+                  </p>
+
+                  <ul className="mt-6 grid grid-cols-1 gap-2.5 border-t border-[var(--border)] pt-5 text-sm text-[var(--ink-secondary)] sm:grid-cols-2">
                     {v.inclusions.map((inc) => (
-                      <li key={inc} className="inline-flex items-center gap-1">
-                        <CheckCircle2
-                          className="h-3.5 w-3.5 text-[#165b3f]"
+                      <li key={inc} className="flex items-center gap-2">
+                        <Check
+                          className="h-3.5 w-3.5 shrink-0 text-[var(--trust-ink)]"
+                          strokeWidth={2}
                           aria-hidden="true"
                         />
-                        {inc}
+                        <span>{translateInclusion(inc, t)}</span>
                       </li>
                     ))}
                   </ul>
+
+                  {tentTypes.filter((tt) => tt.vendor_id === v.id).length > 0 && (
+                    <div className="mt-5 space-y-2 border-t border-[var(--border)] pt-4">
+                      {tentTypes
+                        .filter((tt) => tt.vendor_id === v.id)
+                        .map((tt) => (
+                          <button
+                            key={tt.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedTentTypeId(tt.id);
+                              document
+                                .getElementById("booking-card")
+                                ?.scrollIntoView({ behavior: "smooth" });
+                            }}
+                            className="flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2.5 text-left text-xs transition-colors hover:border-[var(--accent)]"
+                          >
+                            <div>
+                              <p className="font-semibold text-[var(--ink)]">
+                                {tt.name}
+                              </p>
+                              <p className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                                Up to {tt.capacity_per_night} guests/night
+                              </p>
+                            </div>
+                            <span className="font-mono text-sm font-semibold text-[var(--accent)] tabular-nums">
+                              {formatINR(tt.customer_price)}
+                              <span className="text-[10px] font-normal text-[var(--ink-muted)]">
+                                /night
+                              </span>
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
+
+                  <a
+                    href="#booking-card"
+                    className="mt-6 inline-flex min-h-11 items-center gap-1.5 border-b border-[var(--ink)] pb-1 text-sm font-medium text-[var(--ink)] transition-colors duration-200 hover:border-[var(--accent)] hover:text-[var(--accent)] sm:mt-7"
+                  >
+                    <span>{t.ctaBookNow}</span>
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
+                  </a>
                 </div>
-              </article>
+              </Reveal>
             ))}
           </div>
         )}
       </section>
 
-      {/* Refund & Trust Policy */}
+      {/* Visible FAQ Section (synced with FAQPage JSON-LD) */}
+      <section id="faq" className="mx-auto max-w-4xl px-4 pb-20 sm:px-8 sm:pb-24">
+        <Reveal>
+          <p className="font-mono text-xs text-[var(--ink-muted)]">FAQ</p>
+          <h2 className="font-display mt-2 text-3xl font-medium tracking-[-0.02em] text-[var(--ink)] sm:text-4xl">
+            Frequently asked questions
+          </h2>
+        </Reveal>
+
+        <div className="mt-8 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+          {HOME_FAQS.map((faq) => (
+            <details key={faq.question} className="group py-4 sm:py-5">
+              <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-4 text-left text-sm font-semibold text-[var(--ink)] sm:text-base [&::-webkit-details-marker]:hidden">
+                <span>{faq.question}</span>
+                <ChevronDown
+                  className="h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-200 group-open:rotate-180"
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                />
+              </summary>
+              <p className="mt-2.5 pr-6 text-sm leading-relaxed text-[var(--ink-secondary)]">
+                {faq.answer}
+              </p>
+            </details>
+          ))}
+        </div>
+      </section>
+
+      {/* Deep Cedar-Slate Refund & Official Policy Band */}
       <section
         id="policy"
-        className="border-t border-[#e4dbcc] bg-white py-14"
+        className="bg-[var(--band)] py-20 text-[var(--band-ink)] sm:py-28"
       >
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <h2 className="text-2xl font-bold tracking-tight text-[#1e1b18] sm:text-3xl">
-            {t.policyTitle}
-          </h2>
-          <p className="mt-3 max-w-3xl text-sm leading-relaxed text-[#4f473e] sm:text-base">
-            {settings.refund_policy_summary}
-          </p>
+        <div className="mx-auto max-w-7xl px-5 sm:px-8">
+          <Reveal className="grid gap-10 lg:grid-cols-12">
+            <div className="lg:col-span-5">
+              <p className="font-mono text-xs text-[var(--band-faint)]">{t.eyebrowPolicy}</p>
+              <h2 className="font-display mt-2 text-3xl font-medium tracking-[-0.02em] text-[var(--band-ink)] sm:text-4xl">
+                {t.policyTitle}
+              </h2>
+            </div>
+            <div className="lg:col-span-7">
+              <p className="text-sm leading-relaxed text-[var(--band-muted)] sm:text-base">
+                {displayRefundPolicy}
+              </p>
+              <p className="mt-3 text-sm text-[var(--band-faint)]">
+                Approved refunds are transferred directly back to your original payment
+                mode (UPI, card, or bank account).
+              </p>
+              <div className="mt-5 flex flex-wrap items-center gap-3">
+                <Link
+                  href="/track"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--accent-hover)]"
+                >
+                  <span>Request Refund / Track Booking</span>
+                  <ArrowRight className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                </Link>
+                <a
+                  href={telHref}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[var(--band-border)] px-4 text-sm font-medium text-[var(--band-ink)] transition-colors hover:border-[var(--band-ink)]"
+                >
+                  <Phone className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
+                  <span>Direct Help</span>
+                </a>
+              </div>
+            </div>
+          </Reveal>
 
-          <div className="mt-6 grid gap-4 md:grid-cols-3">
-            <div className="rounded-xl border border-[#e4dbcc] bg-[#faf7f2] p-5">
-              <h3 className="text-sm font-bold text-[#1e1b18]">
-                Weather / Government Order
+          <div className="mt-14 grid gap-8 border-t border-[var(--band-border)] pt-10 md:grid-cols-3">
+            <Reveal delay={0.04}>
+              <h3 className="font-display text-xl font-medium text-[var(--band-ink)]">
+                {t.policyWeatherTitle}
               </h3>
-              <p className="mt-1.5 text-sm text-[#4f473e]">
+              <p className="mt-2 text-sm leading-relaxed text-[var(--band-muted)]">
                 {t.policyNoticeWeather}
               </p>
-            </div>
-            <div className="rounded-xl border border-[#e4dbcc] bg-[#faf7f2] p-5">
-              <h3 className="text-sm font-bold text-[#1e1b18]">
-                Tent Unavailable (Our Side)
+            </Reveal>
+            <Reveal delay={0.1}>
+              <h3 className="font-display text-xl font-medium text-[var(--band-ink)]">
+                {t.policyNoTentTitle}
               </h3>
-              <p className="mt-1.5 text-sm text-[#4f473e]">
+              <p className="mt-2 text-sm leading-relaxed text-[var(--band-muted)]">
                 {t.policyNoticeNoTent}
               </p>
-            </div>
-            <div className="rounded-xl border border-[#e4dbcc] bg-[#faf7f2] p-5">
-              <h3 className="text-sm font-bold text-[#1e1b18]">
-                Official Portal Notice
+            </Reveal>
+            <Reveal delay={0.16}>
+              <h3 className="font-display text-xl font-medium text-[var(--band-ink)]">
+                {t.policyOfficialTitle}
               </h3>
-              <p className="mt-1.5 text-sm text-[#4f473e]">
+              <p className="mt-2 text-sm leading-relaxed text-[var(--band-muted)]">
                 {t.policyNoticeOfficial}
               </p>
               <a
                 href={settings.official_registration_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-[#165b3f] hover:underline"
+                className="mt-3 inline-flex min-h-10 items-center gap-1 border-b border-[var(--band-border)] pb-0.5 text-xs font-medium text-[var(--band-ink)] transition-colors hover:border-[var(--band-ink)] sm:min-h-0"
               >
-                {t.officialRegLink}
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                <span>{t.officialRegLink}</span>
+                <ArrowUpRight className="h-3 w-3" strokeWidth={1.6} aria-hidden="true" />
               </a>
-            </div>
+            </Reveal>
           </div>
         </div>
       </section>
+      </main>
 
-      {/* Footer */}
-      <footer className="border-t border-[#e4dbcc] bg-[#f2ece2] py-8">
-        <div className="mx-auto flex max-w-6xl flex-col justify-between gap-4 px-4 text-sm text-[#4f473e] sm:flex-row sm:items-center sm:px-6">
+      {/* Quiet Footer (generous bottom inset for sticky mobile action dock) */}
+      <footer className="border-t border-[var(--band-border)] bg-[var(--band)] pt-10 pb-[calc(6.75rem+env(safe-area-inset-bottom))] text-[var(--band-ink)] md:pb-20">
+        <div className="mx-auto flex max-w-7xl flex-col justify-between gap-6 px-4 sm:flex-row sm:items-end sm:px-8">
           <div>
-            <p className="font-bold text-[#1e1b18]">{settings.brand_name}</p>
-            <p className="mt-0.5 text-xs">{t.footerDisclaimer}</p>
+            <p className="font-display flex items-center gap-2 text-lg font-medium text-[var(--band-ink)]">
+              <MountainMark className="h-4 w-4 text-[var(--band-muted)]" />
+              {settings.brand_name}
+            </p>
+            <p className="mt-1 max-w-md text-xs text-[var(--band-faint)]">
+              {t.footerDisclaimer}
+            </p>
+            <a
+              href="https://bytesindia.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-3 inline-flex min-h-10 items-center gap-2 text-xs text-[var(--band-faint)] transition-colors duration-200 hover:text-[var(--band-ink)] sm:min-h-0"
+            >
+              <span>by</span>
+              <img
+                src="/images/bytesindia-logo.png"
+                alt="BytesIndia"
+                className="h-4.5 w-auto object-contain opacity-95"
+              />
+            </a>
           </div>
-          <div className="flex flex-wrap items-center gap-4 text-xs font-medium">
-            <a href={telHref} className="hover:text-[#b93815]">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-xs text-[var(--band-muted)]">
+            <a
+              href={telHref}
+              className="inline-flex min-h-10 items-center hover:text-[var(--band-ink)] tabular-nums sm:min-h-0"
+            >
               {settings.support_phone}
             </a>
-            <span>{settings.instagram_handle}</span>
-            <Link href="/track" className="hover:text-[#b93815]">
-              {t.navTrack}
+            <span className="inline-flex min-h-10 items-center sm:min-h-0">
+              {settings.instagram_handle}
+            </span>
+            <Link
+              href="/track"
+              className="inline-flex min-h-10 items-center hover:text-[var(--band-ink)] sm:min-h-0"
+            >
+              {t.navTrack} / Refund
             </Link>
-            <Link href="/admin" className="hover:text-[#b93815]">
-              {t.adminLink}
+            <Link
+              href="/privacy"
+              className="inline-flex min-h-10 items-center hover:text-[var(--band-ink)] sm:min-h-0"
+            >
+              Privacy
+            </Link>
+            <Link
+              href="/terms"
+              className="inline-flex min-h-10 items-center hover:text-[var(--band-ink)] sm:min-h-0"
+            >
+              Terms
             </Link>
           </div>
         </div>
       </footer>
 
-      {/* Sticky Mobile Call + WhatsApp Bar */}
-      <div className="fixed inset-x-0 bottom-0 z-30 flex gap-2 border-t border-[#e4dbcc] bg-white/95 p-3 backdrop-blur-sm md:hidden">
+      {/* Desktop Floating WhatsApp Support Quick Access */}
+      <WhatsAppFab
+        supportWhatsapp={settings.support_whatsapp}
+        brandName={settings.brand_name}
+      />
+
+      {/* Native App-Style Sticky Mobile Dock (Call / WhatsApp / Book) */}
+      <div className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 gap-2 border-t border-[var(--border)] bg-[var(--surface)]/95 px-3 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] shadow-[0_-10px_28px_-16px_rgba(15,23,42,0.28)] backdrop-blur-md md:hidden">
         <a
           href={telHref}
-          className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#1e1b18] px-4 text-sm font-bold text-white"
+          className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl bg-[var(--ink)] px-2 text-xs font-medium text-[var(--bg)] active:scale-[0.98]"
         >
-          <Phone className="h-4 w-4" aria-hidden="true" />
-          <span>{t.callNow}</span>
+          <Phone className="h-4 w-4 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+          <span className="truncate">{t.callNow}</span>
         </a>
         <a
           href={waHref}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#165b3f] px-4 text-sm font-bold text-white"
+          className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl bg-[var(--trust)] px-2 text-xs font-medium text-white active:scale-[0.98]"
         >
-          <MessageCircle className="h-4 w-4" aria-hidden="true" />
-          <span>{t.whatsappUs}</span>
+          <MessageCircle className="h-4 w-4 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+          <span className="truncate">WhatsApp</span>
+        </a>
+        <a
+          href="#booking-card"
+          className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-2 text-xs font-medium text-white active:scale-[0.98]"
+        >
+          <span className="truncate">{t.navBook}</span>
+          <ArrowRight className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
         </a>
       </div>
 
-      {/* Native Modal Payment Dialog */}
-      <dialog
-        ref={dialogRef}
-        aria-labelledby="pay-dialog-title"
+      {/* Premium Payment Ticket / Mobile Bottom Sheet */}
+      <PaymentModal
+        dialogRef={dialogRef}
+        created={created}
+        qrDataUrl={qrDataUrl}
+        payDoneCode={payDoneCode}
+        payBusy={payBusy}
+        payError={payError}
+        utr={utr}
+        paymentModeEffective={paymentModeEffective}
+        settings={settings}
+        waNumber={waNumber}
+        telHref={telHref}
+        t={t}
         onClose={() => setCreated(null)}
-        className="m-auto w-[min(94vw,460px)] rounded-2xl border border-[#e4dbcc] bg-white p-0 text-[#1e1b18] shadow-xl"
-      >
-        {created && (
-          <div className="p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h1 id="pay-dialog-title" className="text-xl font-bold">
-                  {payDoneCode ? "Booking Request Submitted" : t.payTitle}
-                </h1>
-                <p className="mt-0.5 text-sm font-semibold text-[#b93815]">
-                  ID: {created.booking_code} •{" "}
-                  {formatINR(created.expected_upfront_amount)}
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close payment dialog"
-                onClick={() => dialogRef.current?.close()}
-                className="rounded-lg p-1.5 text-[#5b5349] hover:bg-[#f2ece2]"
-              >
-                <X className="h-5 w-5" aria-hidden="true" />
-              </button>
-            </div>
-
-            {payDoneCode ? (
-              <div className="mt-5 space-y-4">
-                <div className="flex items-start gap-3 rounded-xl border border-[#b9decb] bg-[#ecf6f1] p-4 text-sm text-[#165b3f]">
-                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-                  <p>{t.paySuccessPending}</p>
-                </div>
-                <p className="text-xs text-[#5b5349]">
-                  Save your Booking ID:{" "}
-                  <strong className="text-[#1e1b18]">{payDoneCode}</strong>
-                </p>
-                <div className="flex flex-col gap-2.5">
-                  <Link
-                    href={`/track?code=${encodeURIComponent(payDoneCode)}`}
-                    className="inline-flex min-h-12 items-center justify-center rounded-xl bg-[#b93815] px-4 text-sm font-bold text-white"
-                  >
-                    {t.ctaCheckStatus}
-                  </Link>
-                  <a
-                    href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
-                      `Namaste! Maine Kedarnath tent booking request (${payDoneCode}) bheji hai. Kripya confirm kar dein.`
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[#165b3f] px-4 text-sm font-bold text-white"
-                  >
-                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                    Message on WhatsApp
-                  </a>
-                </div>
-              </div>
-            ) : created.payment_method === "razorpay" ||
-              paymentModeEffective === "razorpay" ? (
-              <div className="mt-5 space-y-4">
-                <p className="text-sm text-[#4f473e]">
-                  Pay securely using UPI, Cards, or Netbanking via Razorpay. Your
-                  seats are held for 30 minutes.
-                </p>
-                {payError && (
-                  <p role="alert" className="text-sm font-medium text-red-700">
-                    {payError}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  disabled={payBusy}
-                  onClick={handleRazorpayPay}
-                  className="flex min-h-12 w-full items-center justify-center rounded-xl bg-[#b93815] px-4 text-base font-bold text-white hover:bg-[#972c0f] disabled:opacity-60"
-                >
-                  {payBusy
-                    ? "Opening Razorpay…"
-                    : `${t.payRazorpayBtn} • ${formatINR(
-                        created.expected_upfront_amount
-                      )}`}
-                </button>
-              </div>
-            ) : (
-              <div className="mt-4 space-y-4">
-                <p className="text-sm text-[#4f473e]">{t.payInstructionUpi}</p>
-                {qrDataUrl && (
-                  <div className="flex flex-col items-center rounded-xl border border-[#e4dbcc] bg-[#faf7f2] p-4">
-                    <img
-                      src={qrDataUrl}
-                      alt={t.payScanQr}
-                      width={200}
-                      height={200}
-                      className="rounded-lg bg-white p-1"
-                    />
-                    <p className="mt-2 text-xs font-semibold text-[#1e1b18]">
-                      UPI ID: {created.upi?.upi_id}
-                    </p>
-                    {created.upi?.uri && (
-                      <a
-                        href={created.upi.uri}
-                        className="mt-2 inline-flex rounded-lg bg-[#165b3f] px-3 py-1.5 text-xs font-semibold text-white"
-                      >
-                        Open UPI App
-                      </a>
-                    )}
-                  </div>
-                )}
-
-                <form onSubmit={handleSubmitUtr} className="space-y-3">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="utr-input"
-                      className="text-sm font-semibold text-[#1e1b18]"
-                    >
-                      {t.payUtrLabel}
-                    </label>
-                    <input
-                      id="utr-input"
-                      name="utr"
-                      type="text"
-                      required
-                      autoCorrect="off"
-                      autoCapitalize="characters"
-                      spellCheck={false}
-                      value={utr}
-                      onChange={(e) => {
-                        setUtr(e.target.value);
-                        if (payError) setPayError(null);
-                      }}
-                      placeholder="e.g. 436123456789"
-                      className="min-h-12 rounded-xl border border-[#cfc5b4] px-3.5 text-base"
-                    />
-                  </div>
-                  {payError && (
-                    <p role="alert" className="text-sm font-medium text-red-700">
-                      {payError}
-                    </p>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={payBusy}
-                    className="flex min-h-12 w-full items-center justify-center rounded-xl bg-[#b93815] px-4 text-sm font-bold text-white hover:bg-[#972c0f] disabled:opacity-60"
-                  >
-                    {payBusy ? "Submitting…" : t.payUtrBtn}
-                  </button>
-                </form>
-              </div>
-            )}
-          </div>
-        )}
-      </dialog>
+        onUtrChange={(value) => {
+          setUtr(value);
+          if (payError) setPayError(null);
+        }}
+        onSubmitUtr={handleSubmitUtr}
+        onRazorpayPay={handleRazorpayPay}
+        onWhatsappPaidClick={() =>
+          trackEvent("whatsapp_clicked", {
+            language: lang,
+            meta: { source: "payment_modal", booking_code: created?.booking_code ?? "" },
+          })
+        }
+      />
     </div>
   );
 }

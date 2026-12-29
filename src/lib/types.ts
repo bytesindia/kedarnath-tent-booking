@@ -27,6 +27,12 @@ export type BookingStatus =
   | "confirmed"
   | "cancelled"
   | "completed";
+export type RefundRequestStatus =
+  | "none"
+  | "requested"
+  | "approved"
+  | "rejected"
+  | "processed";
 
 export interface SiteSettings {
   id: number;
@@ -34,6 +40,7 @@ export interface SiteSettings {
   tagline: string;
   rate_per_person_night: number;
   vendor_rate_per_person_night: number;
+  gst_percent: number;
   payment_percent_upfront: number;
   payment_mode: PaymentMode;
   upi_id: string;
@@ -64,6 +71,35 @@ export interface PublicVendor {
   is_sample: boolean;
 }
 
+export interface PublicTentType {
+  id: string;
+  vendor_id: string;
+  camp_name: string;
+  location: string;
+  distance_from_temple_m: number;
+  photo_urls: string[];
+  is_sample: boolean;
+  name: string;
+  customer_price: number;
+  capacity_per_night: number;
+  inclusions: string[];
+  sort_order: number;
+}
+
+export interface TentType {
+  id: string;
+  vendor_id: string;
+  name: string;
+  customer_price: number;
+  vendor_price: number;
+  capacity_per_night: number;
+  inclusions: string[];
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Vendor extends PublicVendor {
   name: string;
   phone: string;
@@ -72,6 +108,7 @@ export interface Vendor extends PublicVendor {
   notes: string | null;
   created_at: string;
   updated_at: string;
+  tent_types?: TentType[];
 }
 
 export interface VendorUnavailability {
@@ -104,6 +141,9 @@ export interface Booking {
   persons: number;
   rate_per_person_night: number;
   vendor_rate_per_person_night: number;
+  subtotal_amount: number;
+  gst_percent: number;
+  gst_amount: number;
   total_amount: number;
   expected_upfront_amount: number;
   amount_paid: number;
@@ -116,9 +156,16 @@ export interface Booking {
   booking_status: BookingStatus;
   vendor_id: string | null;
   vendor_confirmed_at: string | null;
+  tent_type_id?: string | null;
+  tent_type_name?: string | null;
   actual_room_deduction: number;
   refund_amount: number;
   refund_reason: string | null;
+  refund_request_status: RefundRequestStatus;
+  refund_request_reason: string | null;
+  refund_requested_at: string | null;
+  refund_processed_at: string | null;
+  refund_payout_ref: string | null;
   hold_expires_at: string | null;
   admin_notes: string | null;
   created_at: string;
@@ -130,6 +177,9 @@ export interface Booking {
   vendor_whatsapp?: string | null;
   vendor_location?: string | null;
   vendor_distance_from_temple_m?: number | null;
+  fingerprint_id?: string | null;
+  device_booking_count?: number;
+  device_phone_count?: number;
 }
 
 export interface VendorPayout {
@@ -164,6 +214,11 @@ export interface PublicBookingStatus {
   actual_room_deduction: number;
   refund_amount: number;
   refund_reason: string | null;
+  refund_request_status: RefundRequestStatus;
+  refund_request_reason: string | null;
+  refund_requested_at: string | null;
+  refund_processed_at: string | null;
+  refund_payout_ref: string | null;
   hold_expires_at: string | null;
   created_at: string;
   // Only revealed AFTER confirmed!

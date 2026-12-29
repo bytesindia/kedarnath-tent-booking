@@ -69,6 +69,19 @@ export async function POST(req: NextRequest) {
       actual_room_deduction: Number(r.actual_room_deduction),
       refund_amount: Number(r.refund_amount),
       refund_reason: r.refund_reason ? String(r.refund_reason) : null,
+      refund_request_status: (r.refund_request_status
+        ? String(r.refund_request_status)
+        : "none") as PublicBookingStatus["refund_request_status"],
+      refund_request_reason: r.refund_request_reason
+        ? String(r.refund_request_reason)
+        : null,
+      refund_requested_at: r.refund_requested_at
+        ? String(r.refund_requested_at)
+        : null,
+      refund_processed_at: r.refund_processed_at
+        ? String(r.refund_processed_at)
+        : null,
+      refund_payout_ref: r.refund_payout_ref ? String(r.refund_payout_ref) : null,
       hold_expires_at: r.hold_expires_at ? String(r.hold_expires_at) : null,
       created_at: String(r.created_at),
       // Only reveal vendor contact info once admin confirms with vendor!

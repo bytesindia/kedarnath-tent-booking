@@ -2,8 +2,10 @@ import { query } from "./db";
 import type {
   Booking,
   NightAvailability,
+  PublicTentType,
   PublicVendor,
   SiteSettings,
+  TentType,
   Vendor,
 } from "./types";
 import { toDateOnlyString } from "./utils";
@@ -15,6 +17,7 @@ function mapSettings(row: Record<string, unknown>): SiteSettings {
     tagline: String(row.tagline),
     rate_per_person_night: Number(row.rate_per_person_night),
     vendor_rate_per_person_night: Number(row.vendor_rate_per_person_night),
+    gst_percent: row.gst_percent !== undefined ? Number(row.gst_percent) : 18,
     payment_percent_upfront: Number(row.payment_percent_upfront),
     payment_mode: String(row.payment_mode) as SiteSettings["payment_mode"],
     upi_id: String(row.upi_id),
@@ -57,10 +60,56 @@ export async function getPublicVendors(): Promise<PublicVendor[]> {
   }));
 }
 
-export async function getAllVendors(): Promise<Vendor[]> {
+export async function getPublicTentTypes(): Promise<PublicTentType[]> {
+  const res = await query(`select * from public.get_public_tent_types()`);
+  return res.rows.map((r) => ({
+    id: String(r.id),
+    vendor_id: String(r.vendor_id),
+    camp_name: String(r.camp_name),
+    location: String(r.location),
+    distance_from_temple_m: Number(r.distance_from_temple_m),
+    photo_urls: Array.isArray(r.photo_urls) ? r.photo_urls.map(String) : [],
+    is_sample: Boolean(r.is_sample),
+    name: String(r.name),
+    customer_price: Number(r.customer_price),
+    capacity_per_night: Number(r.capacity_per_night),
+    inclusions: Array.isArray(r.inclusions) ? r.inclusions.map(String) : [],
+    sort_order: Number(r.sort_order ?? 0),
+  }));
+}
+
+export async function getAllTentTypes(): Promise<TentType[]> {
   const res = await query(
-    `select * from public.vendors order by is_active desc, distance_from_temple_m asc, created_at asc`
+    `select * from public.tent_types order by sort_order asc, customer_price asc, created_at asc`
   );
+  return res.rows.map((r) => ({
+    id: String(r.id),
+    vendor_id: String(r.vendor_id),
+    name: String(r.name),
+    customer_price: Number(r.customer_price),
+    vendor_price: Number(r.vendor_price),
+    capacity_per_night: Number(r.capacity_per_night),
+    inclusions: Array.isArray(r.inclusions) ? r.inclusions.map(String) : [],
+    is_active: Boolean(r.is_active),
+    sort_order: Number(r.sort_order ?? 0),
+    created_at: String(r.created_at),
+    updated_at: String(r.updated_at),
+  }));
+}
+
+export async function getAllVendors(): Promise<Vendor[]> {
+  const [res, tentTypes] = await Promise.all([
+    query(
+      `select * from public.vendors order by is_active desc, distance_from_temple_m asc, created_at asc`
+    ),
+    getAllTentTypes(),
+  ]);
+  const byVendor = new Map<string, TentType[]>();
+  for (const tt of tentTypes) {
+    const list = byVendor.get(tt.vendor_id) ?? [];
+    list.push(tt);
+    byVendor.set(tt.vendor_id, list);
+  }
   return res.rows.map((r) => ({
     id: String(r.id),
     name: String(r.name),
@@ -77,7 +126,39 @@ export async function getAllVendors(): Promise<Vendor[]> {
     notes: r.notes ? String(r.notes) : null,
     created_at: String(r.created_at),
     updated_at: String(r.updated_at),
+    tent_types: byVendor.get(String(r.id)) ?? [],
   }));
+}
+
+export async function getTentTypeAvailability(
+  tentTypeId: string,
+  startDate: string,
+  endDate: string
+): Promise<NightAvailability[]> {
+  const res = await query(
+    `select * from public.get_tent_type_availability($1::uuid, $2::date, $3::date)`,
+    [tentTypeId, startDate, endDate]
+  );
+  return res.rows.map((r) => ({
+    night_date: toDateOnlyString(r.night_date),
+    total_capacity: Number(r.total_capacity),
+    booked_count: Number(r.booked_count),
+    held_count: Number(r.held_count),
+    remaining_count: Number(r.remaining_count),
+  }));
+}
+
+export async function syncVendorCapacityFromTentTypes(vendorId: string): Promise<void> {
+  await query(
+    `update public.vendors v
+     set capacity_per_night = coalesce(
+       (select sum(tt.capacity_per_night)::int from public.tent_types tt where tt.vendor_id = v.id and tt.is_active = true),
+       v.capacity_per_night
+     ),
+     updated_at = now()
+     where v.id = $1`,
+    [vendorId]
+  );
 }
 
 export async function getNightAvailability(
@@ -114,6 +195,12 @@ export function mapBookingRow(r: Record<string, unknown>): Booking {
     persons: Number(r.persons),
     rate_per_person_night: Number(r.rate_per_person_night),
     vendor_rate_per_person_night: Number(r.vendor_rate_per_person_night),
+    subtotal_amount:
+      r.subtotal_amount !== undefined && Number(r.subtotal_amount) > 0
+        ? Number(r.subtotal_amount)
+        : Number(r.total_amount),
+    gst_percent: r.gst_percent !== undefined ? Number(r.gst_percent) : 18,
+    gst_amount: r.gst_amount !== undefined ? Number(r.gst_amount) : 0,
     total_amount: Number(r.total_amount),
     expected_upfront_amount: Number(r.expected_upfront_amount),
     amount_paid: Number(r.amount_paid),
@@ -128,9 +215,24 @@ export function mapBookingRow(r: Record<string, unknown>): Booking {
     vendor_confirmed_at: r.vendor_confirmed_at
       ? String(r.vendor_confirmed_at)
       : null,
+    tent_type_id: r.tent_type_id ? String(r.tent_type_id) : null,
+    tent_type_name: r.tent_type_name ? String(r.tent_type_name) : null,
     actual_room_deduction: Number(r.actual_room_deduction),
     refund_amount: Number(r.refund_amount),
     refund_reason: r.refund_reason ? String(r.refund_reason) : null,
+    refund_request_status: (r.refund_request_status
+      ? String(r.refund_request_status)
+      : "none") as Booking["refund_request_status"],
+    refund_request_reason: r.refund_request_reason
+      ? String(r.refund_request_reason)
+      : null,
+    refund_requested_at: r.refund_requested_at
+      ? String(r.refund_requested_at)
+      : null,
+    refund_processed_at: r.refund_processed_at
+      ? String(r.refund_processed_at)
+      : null,
+    refund_payout_ref: r.refund_payout_ref ? String(r.refund_payout_ref) : null,
     hold_expires_at: r.hold_expires_at ? String(r.hold_expires_at) : null,
     admin_notes: r.admin_notes ? String(r.admin_notes) : null,
     created_at: String(r.created_at),
@@ -145,5 +247,10 @@ export function mapBookingRow(r: Record<string, unknown>): Booking {
       r.vendor_distance_from_temple_m !== undefined
         ? Number(r.vendor_distance_from_temple_m)
         : null,
+    fingerprint_id: r.fingerprint_id ? String(r.fingerprint_id) : null,
+    device_booking_count:
+      r.device_booking_count !== undefined ? Number(r.device_booking_count) : 0,
+    device_phone_count:
+      r.device_phone_count !== undefined ? Number(r.device_phone_count) : 0,
   };
 }

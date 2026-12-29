@@ -36,6 +36,10 @@ const patchSchema = z.object({
   actual_room_deduction: z.coerce.number().int().min(0).optional(),
   refund_amount: z.coerce.number().int().min(0).optional(),
   refund_reason: z.string().trim().max(300).optional().nullable(),
+  refund_request_status: z
+    .enum(["none", "requested", "approved", "rejected", "processed"])
+    .optional(),
+  refund_payout_ref: z.string().trim().max(80).optional().nullable(),
   admin_notes: z.string().trim().max(1000).optional().nullable(),
 });
 
@@ -129,9 +133,13 @@ export async function PATCH(
 
       const rate = Number(cur.rate_per_person_night);
       const vendorRate = Number(cur.vendor_rate_per_person_night);
-      const totalAmount = rate * nextPersons * nextNights;
+      const gstPercent =
+        cur.gst_percent !== undefined ? Number(cur.gst_percent) : 18;
+      const subtotalAmount = rate * nextPersons * nextNights;
+      const gstAmount = Math.round((subtotalAmount * gstPercent) / 100);
+      const totalAmount = subtotalAmount + gstAmount;
       const vendorPayable = vendorRate * nextPersons * nextNights;
-      const platformMargin = totalAmount - vendorPayable;
+      const platformMargin = subtotalAmount - vendorPayable;
 
       let amountPaid =
         patch.amount_paid !== undefined
@@ -177,6 +185,13 @@ export async function PATCH(
           ? new Date().toISOString()
           : cur.vendor_confirmed_at;
 
+      const nextRefundReqStatus =
+        patch.refund_request_status ?? String(cur.refund_request_status || "none");
+      const nextRefundProcessedAt =
+        nextRefundReqStatus === "processed" && !cur.refund_processed_at
+          ? new Date().toISOString()
+          : cur.refund_processed_at;
+
       const updated = await client.query(
         `update public.bookings
          set payment_status = $1,
@@ -189,16 +204,21 @@ export async function PATCH(
              nights = $8,
              check_out = $9::date,
              persons = $10,
+             subtotal_amount = $22,
+             gst_amount = $23,
              total_amount = $11,
              vendor_payable_amount = $12,
              platform_margin_amount = $13,
              actual_room_deduction = $14,
              refund_amount = $15,
              refund_reason = $16,
-             admin_notes = $17,
+             refund_request_status = $17,
+             refund_payout_ref = $18,
+             refund_processed_at = $19,
+             admin_notes = $20,
              hold_expires_at = case when $4 in ('pending_vendor_confirmation', 'confirmed', 'completed', 'cancelled') then null else hold_expires_at end,
              updated_at = now()
-         where id = $18
+         where id = $21
          returning id`,
         [
           paymentStatus,
@@ -217,8 +237,15 @@ export async function PATCH(
           actualRoomDeduction,
           refundAmount,
           patch.refund_reason !== undefined ? patch.refund_reason : cur.refund_reason,
+          nextRefundReqStatus,
+          patch.refund_payout_ref !== undefined
+            ? patch.refund_payout_ref
+            : cur.refund_payout_ref,
+          nextRefundProcessedAt,
           patch.admin_notes !== undefined ? patch.admin_notes : cur.admin_notes,
           id,
+          subtotalAmount,
+          gstAmount,
         ]
       );
 

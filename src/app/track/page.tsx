@@ -1,7 +1,21 @@
+import type { Metadata } from "next";
 import { TrackClient } from "@/components/TrackClient";
 import { getSiteSettings } from "@/lib/data";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Track Booking & Request Refund",
+  description:
+    "Track your Kedarnath tent booking status, view confirmed camp owner details, or submit a direct refund request back to your original payment mode.",
+  alternates: {
+    canonical: "/track",
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
+};
 
 export default async function TrackPage({
   searchParams,

@@ -1,19 +1,21 @@
 import { NextResponse } from "next/server";
-import { getPublicVendors, getSiteSettings } from "@/lib/data";
+import { getPublicTentTypes, getPublicVendors, getSiteSettings } from "@/lib/data";
 import { resolveEffectivePaymentMode } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const [settings, vendors] = await Promise.all([
+    const [settings, vendors, tentTypes] = await Promise.all([
       getSiteSettings(),
       getPublicVendors(),
+      getPublicTentTypes(),
     ]);
     const effectiveMode = resolveEffectivePaymentMode(settings.payment_mode);
     return NextResponse.json({
       settings,
       vendors,
+      tentTypes,
       paymentModeEffective: effectiveMode,
       razorpayKeyId:
         effectiveMode === "razorpay" ? process.env.RAZORPAY_KEY_ID ?? null : null,

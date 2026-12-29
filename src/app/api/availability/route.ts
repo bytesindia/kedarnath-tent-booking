@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getNightAvailability } from "@/lib/data";
+import { getNightAvailability, getTentTypeAvailability } from "@/lib/data";
 import { addDaysIso } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +13,7 @@ export async function GET(req: NextRequest) {
     const nightsRaw = searchParams.get("nights");
     const startParam = searchParams.get("start");
     const endParam = searchParams.get("end");
+    const tentTypeId = searchParams.get("tentTypeId");
 
     let start = "";
     let end = "";
@@ -37,7 +38,10 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const nights = await getNightAvailability(start, end);
+    const nights =
+      tentTypeId && /^[0-9a-f-]{36}$/i.test(tentTypeId)
+        ? await getTentTypeAvailability(tentTypeId, start, end)
+        : await getNightAvailability(start, end);
     const minRemaining =
       nights.length > 0
         ? Math.min(...nights.map((n) => n.remaining_count))

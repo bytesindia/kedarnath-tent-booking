@@ -74,5 +74,26 @@ export async function POST(req: NextRequest) {
       v.notes ?? null,
     ]
   );
-  return NextResponse.json({ vendor: res.rows[0] }, { status: 201 });
+  const createdVendor = res.rows[0];
+  await query(
+    `insert into public.tent_types (
+       vendor_id, name, customer_price, vendor_price, capacity_per_night, inclusions, is_active, sort_order
+     ) values (
+       $1,
+       'Standard Dome Tent',
+       coalesce((select rate_per_person_night from public.site_settings where id = 1), 1299),
+       coalesce((select vendor_rate_per_person_night from public.site_settings where id = 1), 1000),
+       $2,
+       $3,
+       $4,
+       0
+     )`,
+    [
+      createdVendor.id,
+      v.capacity_per_night,
+      v.inclusions ?? ["Mattress", "Woollen blankets", "Waterproof tent"],
+      v.is_active,
+    ]
+  );
+  return NextResponse.json({ vendor: createdVendor }, { status: 201 });
 }

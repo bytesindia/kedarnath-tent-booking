@@ -26,9 +26,145 @@ export function normalizeWhatsappNumber(input: string): string {
   return digits;
 }
 
+const BLOCKED_DUMMY_PHONES = new Set([
+  "9876543210",
+  "9876543211",
+  "9123456789",
+  "9012345678",
+  "8765432109",
+  "9988776655",
+  "9898989898",
+  "9090909090",
+  "8080808080",
+  "7070707070",
+  "6060606060",
+  "9876598765",
+  "9999900000",
+  "9999999998",
+  "9999999990",
+  "9000000001",
+  "9800000000",
+  "9811111111",
+  "9822222222",
+  "9833333333",
+  "9844444444",
+  "9855555555",
+  "9866666666",
+  "9877777777",
+  "9888888888",
+  "9899999999",
+]);
+
+function hasLongSequentialRun(digits: string, minRun = 6): boolean {
+  let asc = 1;
+  let desc = 1;
+  for (let i = 1; i < digits.length; i++) {
+    const prev = digits.charCodeAt(i - 1);
+    const cur = digits.charCodeAt(i);
+    asc = cur - prev === 1 ? asc + 1 : 1;
+    desc = prev - cur === 1 ? desc + 1 : 1;
+    if (asc >= minRun || desc >= minRun) return true;
+  }
+  return false;
+}
+
+export function validateIndianPhone(input: string): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const normalized = normalizeIndianPhone(input.trim());
+  if (!/^\d{10}$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: "Enter a valid 10-digit Indian mobile number.",
+    };
+  }
+  if (!/^[6-9]/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: "Indian mobile numbers must start with 6, 7, 8, or 9.",
+    };
+  }
+  // Reject all identical digits or 6+ identical digits in a row (e.g. 9999999999, 9811111111)
+  if (/(\d)\1{5,}/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: "Please enter your real active mobile number (repeated digits not allowed).",
+    };
+  }
+  // Reject repeating 2-digit patterns like 9898989898 or 9191919191
+  if (/^(\d\d)\1{4}$/.test(normalized) || /^(\d{5})\1$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: "Please enter your real active mobile number (sample pattern detected).",
+    };
+  }
+  // Reject long ascending/descending sequences (e.g. 9876543210, 9123456789)
+  if (hasLongSequentialRun(normalized, 8)) {
+    return {
+      valid: false,
+      normalized,
+      error: "Please enter your real active mobile number (sequential digits not allowed).",
+    };
+  }
+  // Reject known dummy/placeholder numbers & low unique-digit junk (e.g. 9000900009)
+  if (BLOCKED_DUMMY_PHONES.has(normalized) || new Set(normalized).size <= 2) {
+    return {
+      valid: false,
+      normalized,
+      error: "Please enter your real active mobile number, not a sample number.",
+    };
+  }
+  return { valid: true, normalized };
+}
+
 export function isValidIndianPhone(input: string): boolean {
-  const normalized = normalizeIndianPhone(input);
-  return /^[6-9]\d{9}$/.test(normalized);
+  return validateIndianPhone(input).valid;
+}
+
+export function validatePilgrimName(input: string): {
+  valid: boolean;
+  error?: string;
+} {
+  const clean = input.trim();
+  if (clean.length < 2 || clean.length > 100) {
+    return { valid: false, error: "Enter your full name (2–100 characters)." };
+  }
+  // Allow Unicode letters/marks (English + all Indian scripts), spaces, dot, apostrophe, hyphen
+  if (!/^[\p{L}\p{M}\s.'-]+$/u.test(clean)) {
+    return {
+      valid: false,
+      error: "Name should contain only letters and spaces (no numbers or symbols).",
+    };
+  }
+  const lettersOnly = clean.replace(/[^\p{L}]/gu, "");
+  if (lettersOnly.length < 2) {
+    return { valid: false, error: "Enter a valid full name." };
+  }
+  if (/([\p{L}])\1{4,}/iu.test(lettersOnly)) {
+    return { valid: false, error: "Please enter your real full name." };
+  }
+  return { valid: true };
+}
+
+export function validateRegistrationNumber(input: string): {
+  valid: boolean;
+  error?: string;
+} {
+  const clean = input.trim();
+  if (!clean) return { valid: true };
+  if (clean.length < 4 || clean.length > 40 || !/^[A-Za-z0-9/_-]+$/.test(clean)) {
+    return {
+      valid: false,
+      error: "Enter a valid registration number (letters, numbers, -, / only) or leave it blank.",
+    };
+  }
+  return { valid: true };
 }
 
 export function generateBookingCode(): string {

@@ -12,17 +12,20 @@ import {
   LogOut,
   MessageCircle,
   Mountain,
+  Phone,
   Plus,
   RefreshCw,
   Settings,
   Tent,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import type {
   Booking,
   NightAvailability,
   SiteSettings,
+  TentType,
   Vendor,
   VendorPayout,
   VendorUnavailability,
@@ -38,7 +41,53 @@ import {
   formatINR,
 } from "@/lib/utils";
 
-type Tab = "bookings" | "inventory" | "vendors" | "finance" | "settings";
+type Tab = "bookings" | "leads" | "inventory" | "vendors" | "finance" | "settings";
+
+interface LeadRow {
+  id: string;
+  visitor_id: string;
+  phone: string;
+  whatsapp: string | null;
+  name: string | null;
+  preferred_language: string;
+  check_in: string | null;
+  nights: number | null;
+  persons: number | null;
+  estimated_amount: number | null;
+  last_step: string;
+  status: "new" | "contacted" | "converted" | "not_interested";
+  converted_booking_code: string | null;
+  notes: string | null;
+  fingerprint_id?: string | null;
+  device_event_count?: number;
+  device_phone_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface LeadsPayload {
+  leads: LeadRow[];
+  abandonedCount: number;
+  funnel: {
+    visitors: number;
+    engaged: number;
+    phone_captured: number;
+    bookings_started: number;
+    payments_completed: number;
+    whatsapp_clicks: number;
+    call_clicks: number;
+  };
+  events: Array<{
+    id: number;
+    visitor_id: string;
+    event_type: string;
+    page_path: string;
+    language: string | null;
+    referrer: string | null;
+    meta: Record<string, unknown>;
+    created_at: string;
+  }>;
+}
 
 interface FinanceData {
   summary: {
@@ -125,6 +174,8 @@ export function AdminDashboard({
 
   // Finance
   const [finance, setFinance] = useState<FinanceData | null>(null);
+  const [leadsData, setLeadsData] = useState<LeadsPayload | null>(null);
+  const [leadNotesDraft, setLeadNotesDraft] = useState<Record<string, string>>({});
   const [payoutForm, setPayoutForm] = useState({
     vendor_id: "",
     amount: 0,
@@ -147,6 +198,8 @@ export function AdminDashboard({
     actual_room_deduction: 0,
     refund_amount: 0,
     refund_reason: "",
+    refund_request_status: "none" as Booking["refund_request_status"],
+    refund_payout_ref: "",
     admin_notes: "",
   });
 
@@ -205,11 +258,37 @@ export function AdminDashboard({
     }
   }, []);
 
+  const loadLeads = useCallback(async () => {
+    const res = await fetch("/api/admin/leads", { cache: "no-store" });
+    if (res.ok) {
+      const data = (await res.json()) as LeadsPayload;
+      setLeadsData(data);
+    }
+  }, []);
+
   useEffect(() => {
     loadBookings();
     loadVendors();
     loadFinance();
-  }, [loadBookings, loadVendors, loadFinance]);
+    loadLeads();
+  }, [loadBookings, loadVendors, loadFinance, loadLeads]);
+
+  async function updateLead(
+    id: string,
+    patch: { status?: LeadRow["status"]; notes?: string }
+  ) {
+    const res = await fetch(`/api/admin/leads/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      notify("err", "Failed to update lead");
+      return;
+    }
+    notify("ok", "Lead updated");
+    loadLeads();
+  }
 
   useEffect(() => {
     if (tab === "inventory") loadInventory();
@@ -228,6 +307,8 @@ export function AdminDashboard({
       actual_room_deduction: b.actual_room_deduction,
       refund_amount: b.refund_amount,
       refund_reason: b.refund_reason ?? "",
+      refund_request_status: b.refund_request_status ?? "none",
+      refund_payout_ref: b.refund_payout_ref ?? "",
       admin_notes: b.admin_notes ?? "",
     });
     window.setTimeout(() => bookingDialogRef.current?.showModal(), 0);
@@ -243,6 +324,8 @@ export function AdminDashboard({
         ...editForm,
         vendor_id: editForm.vendor_id || null,
         refund_reason: editForm.refund_reason || null,
+        refund_request_status: editForm.refund_request_status,
+        refund_payout_ref: editForm.refund_payout_ref || null,
         admin_notes: editForm.admin_notes || null,
       }),
     });
@@ -311,6 +394,99 @@ export function AdminDashboard({
     }
     notify("ok", `Deleted ${v.camp_name}`);
     loadVendors();
+    loadInventory();
+  }
+
+  const [ttDraftVendorId, setTtDraftVendorId] = useState<string | null>(null);
+  const [editingTtId, setEditingTtId] = useState<string | null>(null);
+  const [ttForm, setTtForm] = useState({
+    name: "",
+    customer_price: 1299,
+    vendor_price: 1000,
+    capacity_per_night: 10,
+    inclusions: "Mattress, Woollen blankets",
+  });
+
+  function openNewTentType(vendorId: string) {
+    setEditingTtId(null);
+    setTtDraftVendorId(vendorId);
+    setTtForm({
+      name: "",
+      customer_price: settings.rate_per_person_night || 1299,
+      vendor_price: settings.vendor_rate_per_person_night || 1000,
+      capacity_per_night: 10,
+      inclusions: "Mattress, Woollen blankets",
+    });
+  }
+
+  function openEditTentType(tt: TentType) {
+    setEditingTtId(tt.id);
+    setTtDraftVendorId(tt.vendor_id);
+    setTtForm({
+      name: tt.name,
+      customer_price: tt.customer_price,
+      vendor_price: tt.vendor_price,
+      capacity_per_night: tt.capacity_per_night,
+      inclusions: tt.inclusions.join(", "),
+    });
+  }
+
+  async function handleSaveTentType(e: React.FormEvent, vendorId: string) {
+    e.preventDefault();
+    const payload = {
+      vendor_id: vendorId,
+      name: ttForm.name.trim(),
+      customer_price: Number(ttForm.customer_price),
+      vendor_price: Number(ttForm.vendor_price),
+      capacity_per_night: Number(ttForm.capacity_per_night),
+      inclusions: ttForm.inclusions
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+    const res = editingTtId
+      ? await fetch(`/api/admin/tent-types/${editingTtId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+      : await fetch("/api/admin/tent-types", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+    const data = await res.json();
+    if (!res.ok) {
+      notify("err", data.error || "Could not save tent type");
+      return;
+    }
+    notify("ok", editingTtId ? "Tent type updated" : "Tent type added");
+    setTtDraftVendorId(null);
+    setEditingTtId(null);
+    await Promise.all([loadVendors(), loadInventory()]);
+  }
+
+  async function toggleTentTypeActive(tt: TentType) {
+    const res = await fetch(`/api/admin/tent-types/${tt.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ is_active: !tt.is_active }),
+    });
+    if (res.ok) {
+      notify("ok", `${tt.name} ${!tt.is_active ? "activated" : "paused"}`);
+      await Promise.all([loadVendors(), loadInventory()]);
+    }
+  }
+
+  async function handleDeleteTentType(tt: TentType) {
+    const res = await fetch(`/api/admin/tent-types/${tt.id}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) {
+      notify("err", data.error || "Could not delete tent type");
+      return;
+    }
+    notify("ok", `Deleted ${tt.name}`);
+    await Promise.all([loadVendors(), loadInventory()]);
   }
 
   async function handleAddOverride(e: React.FormEvent) {
@@ -418,6 +594,7 @@ export function AdminDashboard({
           {(
             [
               ["bookings", "Bookings", ClipboardList],
+              ["leads", "Leads & Funnel", Users],
               ["inventory", "Inventory", CalendarDays],
               ["vendors", "Tent Owners", Tent],
               ["finance", "Finance & Payouts", IndianRupee],
@@ -568,6 +745,20 @@ export function AdminDashboard({
                           <div className="text-xs text-[#5b5349]">
                             {b.pilgrim_phone}
                           </div>
+                          {((b.device_booking_count ?? 0) >= 2 ||
+                            (b.device_phone_count ?? 0) >= 2) && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {(b.device_phone_count ?? 0) >= 2 ? (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                                  {b.device_phone_count} phones · same device
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                  Repeat device ({b.device_booking_count}×)
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3">
                           <div>{formatDisplayDate(b.check_in)}</div>
@@ -586,13 +777,35 @@ export function AdminDashboard({
                           </div>
                         </td>
                         <td className="whitespace-nowrap px-4 py-3">
-                          <span className="rounded-full border border-[#dfd5c4] bg-[#faf7f2] px-2.5 py-0.5 text-xs font-semibold">
-                            {b.booking_status.replaceAll("_", " ")}
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="rounded-full border border-[#dfd5c4] bg-[#faf7f2] px-2.5 py-0.5 text-xs font-semibold">
+                              {b.booking_status.replaceAll("_", " ")}
+                            </span>
+                            {b.refund_request_status && b.refund_request_status !== "none" && (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                  b.refund_request_status === "requested"
+                                    ? "bg-red-100 text-red-800"
+                                    : b.refund_request_status === "processed"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                refund: {b.refund_request_status}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-xs">
-                          {b.vendor_camp_name ?? (
-                            <span className="text-[#b93815]">Unassigned</span>
+                          <div>
+                            {b.vendor_camp_name ?? (
+                              <span className="text-[#b93815]">Unassigned</span>
+                            )}
+                          </div>
+                          {b.tent_type_name && (
+                            <div className="text-[11px] text-[#5b5349]">
+                              {b.tent_type_name}
+                            </div>
                           )}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3">
@@ -609,6 +822,260 @@ export function AdminDashboard({
                   )}
                 </tbody>
               </table>
+            </div>
+          </section>
+        )}
+
+        {/* LEADS & FUNNEL TAB */}
+        {tab === "leads" && (
+          <section className="space-y-6">
+            {leadsData && (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+                {[
+                  ["Visitors", leadsData.funnel.visitors ?? 0],
+                  ["Engaged", leadsData.funnel.engaged ?? 0],
+                  ["Phone Entered", leadsData.funnel.phone_captured ?? 0],
+                  ["Started Book", leadsData.funnel.bookings_started ?? 0],
+                  ["Paid", leadsData.funnel.payments_completed ?? 0],
+                  ["WA Clicks", leadsData.funnel.whatsapp_clicks ?? 0],
+                  ["Call Now", leadsData.abandonedCount ?? 0],
+                ].map(([label, val]) => (
+                  <div
+                    key={String(label)}
+                    className={`rounded-xl border p-3.5 ${
+                      label === "Call Now"
+                        ? "border-[#e0937a] bg-[#fdf0ea]"
+                        : "border-[#e4dbcc] bg-white"
+                    }`}
+                  >
+                    <p className="text-[11px] font-medium text-[#5b5349]">
+                      {label}
+                    </p>
+                    <p
+                      className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                        label === "Call Now"
+                          ? "text-[#a63214]"
+                          : "text-[#1e1b18]"
+                      }`}
+                    >
+                      {val}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-[#e4dbcc] bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#efe9dd] px-5 py-4">
+                <div>
+                  <h2 className="text-lg font-bold text-[#1e1b18]">
+                    Captured Leads (Call Back Abandoned Users)
+                  </h2>
+                  <p className="text-xs text-[#5b5349]">
+                    Saved automatically the moment a visitor types a valid 10-digit mobile number.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadLeads()}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#1e1b18] px-3 text-xs font-semibold text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Refresh
+                </button>
+              </div>
+
+              <div tabIndex={0} role="region" aria-label="Leads table" className="table-wrapper">
+                <table className="text-left text-sm">
+                  <thead className="bg-[#f4eee4] text-xs uppercase text-[#4f473e]">
+                    <tr>
+                      <th className="px-4 py-3">Visitor</th>
+                      <th className="px-4 py-3">Stay Interest</th>
+                      <th className="px-4 py-3">Last Step</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Notes</th>
+                      <th className="px-4 py-3">Call / WA</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#efe9dd]">
+                    {!leadsData || leadsData.leads.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="px-4 py-8 text-center text-[#5b5349]"
+                        >
+                          No captured leads yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      leadsData.leads.map((l) => {
+                        const waTarget = l.whatsapp || `91${l.phone}`;
+                        const followMsg = `Namaste ${
+                          l.name ? `${l.name} ji` : ""
+                        }, aapne ${settings.brand_name} par tent check kiya tha${
+                          l.check_in
+                            ? ` (${formatDisplayDate(l.check_in)}, ${
+                                l.persons ?? 1
+                              } log)`
+                            : ""
+                        }. Kya booking mein koi doubt ya dikkat aayi? Main madad kar sakta hoon.`;
+                        return (
+                          <tr key={l.id} className="hover:bg-[#faf7f2]">
+                            <td className="px-4 py-3">
+                              <div className="font-semibold">
+                                {l.name || "Unnamed visitor"}
+                              </div>
+                              <div className="font-mono text-xs text-[#5b5349]">
+                                {l.phone} · {l.preferred_language}
+                              </div>
+                              {((l.device_phone_count ?? 0) >= 2 ||
+                                (l.device_event_count ?? 0) >= 3) && (
+                                <div className="mt-1 flex flex-wrap gap-1">
+                                  {(l.device_phone_count ?? 0) >= 2 && (
+                                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                                      {l.device_phone_count} phones · same device
+                                    </span>
+                                  )}
+                                  {(l.device_event_count ?? 0) >= 3 && (
+                                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                      Active device ({l.device_event_count} events)
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 text-xs">
+                              {l.check_in ? formatDisplayDate(l.check_in) : "—"}
+                              <div>
+                                {l.nights ?? "?"}N · {l.persons ?? "?"} pax{" "}
+                                {l.estimated_amount
+                                  ? `· ${formatINR(l.estimated_amount)}`
+                                  : ""}
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 font-mono text-xs">
+                              {l.last_step}
+                              {l.converted_booking_code && (
+                                <div className="font-semibold text-[#165b3f]">
+                                  {l.converted_booking_code}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              <select
+                                value={l.status}
+                                onChange={(e) =>
+                                  updateLead(l.id, {
+                                    status: e.target.value as LeadRow["status"],
+                                  })
+                                }
+                                className="min-h-8 rounded-md border border-[#cfc5b4] bg-white px-2 text-xs"
+                              >
+                                <option value="new">New (Call now)</option>
+                                <option value="contacted">Contacted</option>
+                                <option value="converted">Converted</option>
+                                <option value="not_interested">
+                                  Not interested
+                                </option>
+                              </select>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={
+                                    leadNotesDraft[l.id] ?? l.notes ?? ""
+                                  }
+                                  onChange={(e) =>
+                                    setLeadNotesDraft((d) => ({
+                                      ...d,
+                                      [l.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Call outcome..."
+                                  className="h-8 w-36 rounded-md border border-[#cfc5b4] px-2 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateLead(l.id, {
+                                      notes:
+                                        leadNotesDraft[l.id] ?? l.notes ?? "",
+                                    })
+                                  }
+                                  className="h-8 rounded-md border border-[#cfc5b4] bg-white px-2 text-xs font-medium hover:bg-[#f2ece2]"
+                                >
+                                  Save
+                                </button>
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3">
+                              <div className="flex gap-1.5">
+                                <a
+                                  href={`tel:+91${l.phone}`}
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#1e1b18] px-2.5 py-1.5 text-xs font-semibold text-white"
+                                >
+                                  <Phone className="h-3 w-3" aria-hidden="true" />
+                                  Call
+                                </a>
+                                <a
+                                  href={buildWaLink(waTarget, followMsg)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#1b4d3e] px-2.5 py-1.5 text-xs font-semibold text-white"
+                                >
+                                  <MessageCircle
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                  WA
+                                </a>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#e4dbcc] bg-white p-5">
+              <h3 className="text-base font-bold text-[#1e1b18]">
+                Recent Visitor Activity Log
+              </h3>
+              <ul className="mt-3 max-h-80 space-y-1.5 overflow-y-auto font-mono text-xs">
+                {leadsData?.events?.length ? (
+                  leadsData.events.map((ev) => (
+                    <li
+                      key={ev.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#efe9dd] px-3 py-1.5"
+                    >
+                      <span>
+                        <strong className="text-[#a63214]">
+                          {ev.event_type}
+                        </strong>{" "}
+                        · {ev.page_path} · {ev.language ?? "—"} ·{" "}
+                        <span className="text-[#5b5349]">
+                          {ev.visitor_id.slice(0, 8)}
+                        </span>
+                      </span>
+                      <span className="text-[#6f675c]">
+                        {new Date(ev.created_at).toLocaleString("en-IN", {
+                          timeZone: "Asia/Kolkata",
+                          day: "2-digit",
+                          month: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    </li>
+                  ))
+                ) : (
+                  <li className="text-[#5b5349]">No events logged yet.</li>
+                )}
+              </ul>
             </div>
           </section>
         )}
@@ -706,46 +1173,210 @@ export function AdminDashboard({
                   {vendors.map((v) => (
                     <div
                       key={v.id}
-                      className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#e4dbcc] bg-[#faf7f2] p-4"
+                      className="rounded-xl border border-[#e4dbcc] bg-[#faf7f2] p-4"
                     >
-                      <div>
-                        <p className="font-bold text-[#1e1b18]">
-                          {v.camp_name}{" "}
-                          {!v.is_active && (
-                            <span className="ml-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-800">
-                              Paused
-                            </span>
-                          )}
-                          {v.is_sample && (
-                            <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
-                              Sample
-                            </span>
-                          )}
-                        </p>
-                        <p className="text-xs text-[#4f473e]">
-                          {v.name} • {v.phone} • WA: {v.whatsapp}
-                        </p>
-                        <p className="mt-0.5 text-xs text-[#5b5349]">
-                          {v.location} • {v.distance_from_temple_m}m • Capacity:{" "}
-                          {v.capacity_per_night}/night
-                        </p>
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <p className="font-bold text-[#1e1b18]">
+                            {v.camp_name}{" "}
+                            {!v.is_active && (
+                              <span className="ml-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-800">
+                                Paused
+                              </span>
+                            )}
+                            {v.is_sample && (
+                              <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
+                                Sample
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-xs text-[#4f473e]">
+                            {v.name} • {v.phone} • WA: {v.whatsapp}
+                          </p>
+                          <p className="mt-0.5 text-xs text-[#5b5349]">
+                            {v.location} • {v.distance_from_temple_m}m • Total capacity:{" "}
+                            {v.capacity_per_night}/night
+                          </p>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openNewTentType(v.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#cfc5b4] bg-white px-2.5 py-1 text-xs font-semibold text-[#b93815]"
+                          >
+                            <Plus className="h-3 w-3" aria-hidden="true" />
+                            Tent Type
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleVendorActive(v)}
+                            className="rounded-lg border border-[#cfc5b4] bg-white px-2.5 py-1 text-xs font-semibold"
+                          >
+                            {v.is_active ? "Pause" : "Activate"}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${v.camp_name}`}
+                            onClick={() => handleDeleteVendor(v)}
+                            className="rounded-lg border border-red-200 bg-red-50 p-1.5 text-red-700"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleVendorActive(v)}
-                          className="rounded-lg border border-[#cfc5b4] bg-white px-2.5 py-1 text-xs font-semibold"
-                        >
-                          {v.is_active ? "Pause" : "Activate"}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${v.camp_name}`}
-                          onClick={() => handleDeleteVendor(v)}
-                          className="rounded-lg border border-red-200 bg-red-50 p-1.5 text-red-700"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
+
+                      {/* Per-vendor Tent Types with independent price & capacity */}
+                      <div className="mt-3 space-y-2 border-t border-[#e4dbcc] pt-3">
+                        {(v.tent_types ?? []).map((tt) => (
+                          <div
+                            key={tt.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#e4dbcc] bg-white px-3 py-2 text-xs"
+                          >
+                            <div>
+                              <span className="font-semibold text-[#1e1b18]">
+                                {tt.name}
+                              </span>
+                              {!tt.is_active && (
+                                <span className="ml-1.5 rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-800">
+                                  Paused
+                                </span>
+                              )}
+                              <div className="mt-0.5 font-mono text-[11px] text-[#5b5349]">
+                                Customer {formatINR(tt.customer_price)} · Vendor{" "}
+                                {formatINR(tt.vendor_price)} · Margin{" "}
+                                <span className="font-semibold text-[#165b3f]">
+                                  {formatINR(tt.customer_price - tt.vendor_price)}
+                                </span>{" "}
+                                · {tt.capacity_per_night}/night
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditTentType(tt)}
+                                className="rounded border border-[#cfc5b4] px-2 py-0.5 text-[11px] font-semibold"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleTentTypeActive(tt)}
+                                className="rounded border border-[#cfc5b4] px-2 py-0.5 text-[11px] font-semibold"
+                              >
+                                {tt.is_active ? "Pause" : "Activate"}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete ${tt.name}`}
+                                onClick={() => handleDeleteTentType(tt)}
+                                className="rounded border border-red-200 bg-red-50 p-1 text-red-700"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                        {(v.tent_types ?? []).length === 0 && (
+                          <p className="text-[11px] text-[#5b5349]">
+                            No tent types configured yet. Click &ldquo;+ Tent Type&rdquo;.
+                          </p>
+                        )}
+
+                        {ttDraftVendorId === v.id && (
+                          <form
+                            onSubmit={(e) => handleSaveTentType(e, v.id)}
+                            className="mt-2 grid gap-2 rounded-lg border border-[#b93815]/30 bg-white p-3 sm:grid-cols-2"
+                          >
+                            <input
+                              required
+                              placeholder="Tent name (e.g. Swiss Family Tent)"
+                              value={ttForm.name}
+                              onChange={(e) =>
+                                setTtForm({ ...ttForm, name: e.target.value })
+                              }
+                              className="min-h-9 rounded-lg border border-[#cfc5b4] px-2.5 text-xs sm:col-span-2"
+                            />
+                            <label className="text-[11px] font-semibold text-[#4f473e]">
+                              Customer ₹/person/night
+                              <input
+                                type="number"
+                                min={100}
+                                required
+                                value={ttForm.customer_price}
+                                onChange={(e) =>
+                                  setTtForm({
+                                    ...ttForm,
+                                    customer_price: Number(e.target.value),
+                                  })
+                                }
+                                className="mt-0.5 min-h-9 w-full rounded-lg border border-[#cfc5b4] px-2 text-xs font-normal"
+                              />
+                            </label>
+                            <label className="text-[11px] font-semibold text-[#4f473e]">
+                              Vendor ₹/person/night
+                              <input
+                                type="number"
+                                min={0}
+                                required
+                                value={ttForm.vendor_price}
+                                onChange={(e) =>
+                                  setTtForm({
+                                    ...ttForm,
+                                    vendor_price: Number(e.target.value),
+                                  })
+                                }
+                                className="mt-0.5 min-h-9 w-full rounded-lg border border-[#cfc5b4] px-2 text-xs font-normal"
+                              />
+                            </label>
+                            <label className="text-[11px] font-semibold text-[#4f473e]">
+                              Capacity / night
+                              <input
+                                type="number"
+                                min={1}
+                                required
+                                value={ttForm.capacity_per_night}
+                                onChange={(e) =>
+                                  setTtForm({
+                                    ...ttForm,
+                                    capacity_per_night: Number(e.target.value),
+                                  })
+                                }
+                                className="mt-0.5 min-h-9 w-full rounded-lg border border-[#cfc5b4] px-2 text-xs font-normal"
+                              />
+                            </label>
+                            <label className="text-[11px] font-semibold text-[#4f473e]">
+                              Inclusions (comma separated)
+                              <input
+                                value={ttForm.inclusions}
+                                onChange={(e) =>
+                                  setTtForm({
+                                    ...ttForm,
+                                    inclusions: e.target.value,
+                                  })
+                                }
+                                className="mt-0.5 min-h-9 w-full rounded-lg border border-[#cfc5b4] px-2 text-xs font-normal"
+                              />
+                            </label>
+                            <div className="flex justify-end gap-2 sm:col-span-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTtDraftVendorId(null);
+                                  setEditingTtId(null);
+                                }}
+                                className="rounded-lg border border-[#cfc5b4] px-3 py-1 text-xs font-semibold"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                className="rounded-lg bg-[#b93815] px-3 py-1 text-xs font-semibold text-white"
+                              >
+                                {editingTtId ? "Update Tent Type" : "Save Tent Type"}
+                              </button>
+                            </div>
+                          </form>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1593,6 +2224,42 @@ export function AdminDashboard({
                   }
                   className="min-h-10 rounded-lg border border-[#cfc5b4] bg-white px-2 text-sm sm:col-span-2"
                 />
+                <label className="text-xs font-semibold">
+                  Refund Request Status
+                  <select
+                    value={editForm.refund_request_status}
+                    onChange={(e) =>
+                      setEditForm({
+                        ...editForm,
+                        refund_request_status: e.target
+                          .value as Booking["refund_request_status"],
+                      })
+                    }
+                    className="mt-1 min-h-10 w-full rounded-lg border border-[#cfc5b4] bg-white px-2 text-sm font-normal"
+                  >
+                    <option value="none">None</option>
+                    <option value="requested">Requested by pilgrim</option>
+                    <option value="approved">Approved (pending transfer)</option>
+                    <option value="processed">Processed to original mode</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                </label>
+                <label className="text-xs font-semibold">
+                  Refund Transfer Ref / UTR
+                  <input
+                    placeholder="Optional payout UTR / Razorpay rfnd_..."
+                    value={editForm.refund_payout_ref}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, refund_payout_ref: e.target.value })
+                    }
+                    className="mt-1 min-h-10 w-full rounded-lg border border-[#cfc5b4] bg-white px-2 text-sm font-normal"
+                  />
+                </label>
+                {selectedBooking.refund_request_reason && (
+                  <p className="text-xs text-[#5b5349] sm:col-span-2">
+                    <strong>Pilgrim reason:</strong> {selectedBooking.refund_request_reason}
+                  </p>
+                )}
               </div>
 
               <textarea

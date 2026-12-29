@@ -7,48 +7,61 @@ import type { LanguageCode } from "@/lib/types";
 interface LanguageContextValue {
   lang: LanguageCode;
   setLang: (code: LanguageCode) => void;
+  hasChosenLang: boolean;
+  ready: boolean;
   t: TranslationStrings;
 }
 
 const LanguageContext = createContext<LanguageContextValue>({
-  lang: "hi",
+  lang: "hinglish",
   setLang: () => {},
-  t: TRANSLATIONS.hi,
+  hasChosenLang: false,
+  ready: false,
+  t: TRANSLATIONS.hinglish,
 });
 
 const STORAGE_KEY = "ktb_lang";
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<LanguageCode>("hinglish");
+  const [hasChosenLang, setHasChosenLang] = useState(false);
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY) as LanguageCode | null;
       if (saved && saved in TRANSLATIONS) {
         setLangState(saved);
+        setHasChosenLang(true);
         const match = LANGUAGES.find((l) => l.code === saved);
         if (match) document.documentElement.lang = match.htmlLang;
       } else {
+        setHasChosenLang(false);
         document.documentElement.lang = "hi-Latn";
       }
     } catch {
-      // Ignore storage errors in private browsing
+      setHasChosenLang(false);
+    } finally {
+      setReady(true);
     }
   }, []);
 
   const setLang = (code: LanguageCode) => {
     setLangState(code);
+    setHasChosenLang(true);
     const match = LANGUAGES.find((l) => l.code === code);
     if (match) document.documentElement.lang = match.htmlLang;
     try {
       window.localStorage.setItem(STORAGE_KEY, code);
     } catch {
-      // Ignore storage errors
+      // Ignore storage errors in private browsing
     }
   };
 
   return (
-    <LanguageContext.Provider value={{ lang, setLang, t: TRANSLATIONS[lang] }}>
+    <LanguageContext.Provider
+      value={{ lang, setLang, hasChosenLang, ready, t: TRANSLATIONS[lang] }}
+    >
       {children}
     </LanguageContext.Provider>
   );
